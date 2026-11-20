@@ -16,9 +16,11 @@ What it generates (everything tagged so it can be removed and regenerated):
   movement per sale, and occasional late deliveries that cause real stock-outs with
   ``lost_sales`` rows at the till;
 * POS tickets (``sales_orders``) grouping the last 60 days of seeded lines, assigned to
-  the company's users (sellers when they exist).
+  the company's users (sellers when they exist). Those lines are till sales, so they leave
+  the batch: «Historial importado» lists only the older, imported-looking history.
 
-Tags: sales/lost-sales via the "seed_demo_history" sales batch / source="seed";
+Tags: history lines via the "seed_demo_history" sales batch, till lines via their ticket;
+lost sales via source="seed";
 purchases via notes="seed_demo_history"; movements via reason suffix "(seed)";
 orders via notes="seed_demo_history".
 """
@@ -80,6 +82,9 @@ def at_lima(d: date, hour: int = 12) -> datetime:
 def clean(session, company_id: UUID, batch_id: UUID | None) -> None:
     if batch_id is not None:
         session.execute(delete(SaleModel).where(SaleModel.company_id == company_id, SaleModel.batch_id == batch_id))
+    # The seeded till sales are not part of the batch (see the POS tickets below): find them by their ticket.
+    seeded_orders = select(SalesOrderModel.id).where(SalesOrderModel.company_id == company_id, SalesOrderModel.notes == TAG)
+    session.execute(delete(SaleModel).where(SaleModel.company_id == company_id, SaleModel.order_id.in_(seeded_orders)))
     session.execute(delete(SalesOrderModel).where(SalesOrderModel.company_id == company_id, SalesOrderModel.notes == TAG))
     session.execute(delete(LostSaleModel).where(LostSaleModel.company_id == company_id, LostSaleModel.source == "seed"))
     session.execute(delete(PurchaseModel).where(PurchaseModel.company_id == company_id, PurchaseModel.notes == TAG))
@@ -344,6 +349,9 @@ def main() -> None:
                 orders += 1
                 session.add(order)
                 for s in chunk:
+                    # A till sale, not imported history: it leaves the batch, so Ventas › «Historial
+                    # importado» (lines with a batch) never lists what Caja sold (HU0018, CP040).
+                    s.batch_id = None
                     s.order_id = order.id
                     s.seller_id = order.seller_id
                     s.seller_name = order.seller_name
@@ -353,9 +361,10 @@ def main() -> None:
                 seller = sellers[hash((s.product_id, s.sale_date)) % len(sellers)]
                 s.seller_id, s.seller_name = seller.id, seller.full_name
 
-        batch.row_count = len(sale_rows)
-        batch.period_start = min((s.sale_date for s in sale_rows), default=None)
-        batch.period_end = max((s.sale_date for s in sale_rows), default=None)
+        history_rows = [s for s in sale_rows if s.batch_id == batch.id]
+        batch.row_count = len(history_rows)
+        batch.period_start = min((s.sale_date for s in history_rows), default=None)
+        batch.period_end = max((s.sale_date for s in history_rows), default=None)
         session.commit()
         print(
             f"[{company.name if company else company_id}] seeded: {len(plans)} products, {len(sale_rows)} sales lines, "
