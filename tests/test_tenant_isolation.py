@@ -136,6 +136,8 @@ EXCLUDED = {
     "/api/v1/billing/plans/{plan_id}",
     "/api/v1/admin/system/settings/{key}",
     "/api/v1/companies/{company_id}/preferences/{key}",
+    # A DNI or RUC to look up outside, not a record of any company.
+    "/api/v1/companies/{company_id}/electronic-documents/clients/{number}",
     "/api/v1/companies/{company_id}/purchases/documents/{document_id}",
 }
 

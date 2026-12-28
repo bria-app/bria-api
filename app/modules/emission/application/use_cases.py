@@ -29,15 +29,16 @@ def issuer_problem(issuer: Issuer) -> str | None:
 
 
 class GetSetup:
-    def __init__(self, documents: DocumentRepository, *, dictation: bool) -> None:
+    def __init__(self, documents: DocumentRepository, *, dictation: bool, client_lookup: bool = False) -> None:
         self._documents = documents
         self._dictation = dictation
+        self._client_lookup = client_lookup
 
     def execute(self, company_id: UUID) -> EmissionSetupDTO:
         issuer = self._documents.issuer(company_id)
         return EmissionSetupDTO(
             environment=ENVIRONMENT, issuer_name=issuer.name, issuer_ruc=issuer.ruc, problem=issuer_problem(issuer),
-            dictation=self._dictation,
+            dictation=self._dictation, client_lookup=self._client_lookup,
         )
 
 

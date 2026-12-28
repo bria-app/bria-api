@@ -18,6 +18,7 @@ import app.main  # noqa: F401  (registers every table before the in-memory datab
 from app.config import settings
 from app.modules.emission.application.dictation import (
     CurrentDraft,
+    DictateDocument,
     DictationContext,
     DictationFailedError,
     Heard,
@@ -101,6 +102,26 @@ def test_document_follows_the_client(said: str, number: str, document: str, doub
     assert draft.client_doc_number == number.replace(" ", "")
 
 
+@pytest.mark.parametrize(("document", "first", "again", "number", "result", "doubt", "listens"), [
+    ("factura", RUC, [], RUC, "factura", "", 0),
+    # Dropped, added or changed digits: it listens again until one adds up.
+    ("factura", "2012345678", [RUC], RUC, "factura", "", 1), ("factura", "201234567866", [RUC], RUC, "factura", "", 1),
+    ("unknown", "20123456788", ["20123456780", RUC], RUC, "factura", "", 2), ("boleta", "4567891", ["45678912"], "45678912", "boleta", "", 1),
+    # None adds up: it is asked, never guessed or cut down to size.
+    ("factura", "2012345678", ["20123456780", ""], "20123456780", "factura", "se oyó mal", 2),
+    ("unknown", "2012345678", ["", ""], "2012345678", "factura", "escuché 10", 2),
+    ("factura", "201234567861", None, "", "factura", "escuché 12", 1),
+])
+def test_a_number_that_does_not_add_up_is_heard_again(
+    document: str, first: str, again: list[str] | None, number: str, result: str, doubt: str, listens: int
+) -> None:
+    ear = FakeInterpreter()
+    ear.result, ear.numbers = _heard(document_type=document, client_doc_number=first), again
+    draft = DictateDocument(ear).execute(b"voz", "audio/webm", DictationContext())
+    assert (draft.client_doc_number, draft.document_type.value, ear.listens) == (number, result, listens)
+    assert [doubt in d for d in draft.doubts] == ([True] if doubt else [])
+
+
 def test_silence_is_not_a_sale() -> None:
     with pytest.raises(DictationFailedError):
         build_draft(Heard.model_validate(_heard(lines=[], client_name="")))
@@ -111,6 +132,14 @@ class FakeInterpreter:
         self.result: object = _heard()
         self.calls: list[tuple[bytes, str]] = []
         self.context = DictationContext()
+        self.numbers: list[str] | None = None  # what each new listen returns; None fails
+        self.listens = 0
+
+    def read_number(self, audio: bytes, mime_type: str, *, ruc: bool) -> str:
+        self.listens += 1
+        if self.numbers is None:
+            raise DictationFailedError(message="ocupado")
+        return self.numbers[self.listens - 1]
 
     def interpret(self, audio: bytes, mime_type: str, context: DictationContext) -> object:
         self.context = context
@@ -199,6 +228,12 @@ class TestGemini:
         assert body["store"] is False and body["model"] == "gemini-3.5-flash-lite"
         assert body["input"][1] == {"type": "audio", "data": base64.b64encode(b"voz").decode(), "mime_type": "audio/webm"}
         assert "clave-secreta" not in sent[0]["url"] + json.dumps(body)
+
+    def test_the_number_alone_is_asked_in_pieces(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        text = json.dumps({"parts": [{"said": "veinte", "digits": "20"}, {"said": "cero uno", "digits": "0 1"}]})
+        sent = self._answer(monkeypatch, 200, {"steps": [{"type": "model_output", "content": [{"type": "text", "text": text}]}]})
+        assert gemini.GeminiInterpreter().read_number(b"voz", "audio/webm", ruc=True) == "2001"
+        assert "11 dígitos" in sent[0]["json"]["input"][0]["text"] and sent[0]["json"]["store"] is False
 
     @pytest.mark.parametrize(("status", "body"), [(429, {}), (400, {"error": "clave-secreta"}), (200, {}), (200, {"steps": []})])
     def test_failures_are_friendly_and_quiet(

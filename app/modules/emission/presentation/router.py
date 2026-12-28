@@ -10,6 +10,7 @@ from pydantic import AfterValidator, BaseModel, Field
 from pydantic import ValidationError as InvalidBody
 from sqlalchemy.orm import Session
 
+from app.modules.emission.application.client_lookup import ClientFoundDTO, ClientRegistry, FindClient
 from app.modules.emission.application.dictation import (
     CurrentDraft,
     DictateDocument,
@@ -29,6 +30,7 @@ from app.modules.emission.application.use_cases import (
 )
 from app.modules.emission.domain.entities import EmissionLine
 from app.modules.emission.domain.ports import SunatGateway
+from app.modules.emission.infrastructure import decolecta
 from app.modules.emission.infrastructure.gemini import GeminiInterpreter, is_configured
 from app.modules.emission.infrastructure.pdf import render_pdf
 from app.modules.emission.infrastructure.persistence.repositories import SqlDocumentRepository
@@ -90,6 +92,10 @@ def get_interpreter() -> Interpreter:
     return GeminiInterpreter()
 
 
+def get_registry() -> ClientRegistry:
+    return decolecta.DecolectaRegistry()
+
+
 can_issue = Depends(require_role("owner", "admin"))
 
 
@@ -99,7 +105,17 @@ def get_setup(
     _: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
 ) -> EmissionSetupDTO:
-    return GetSetup(documents, dictation=is_configured()).execute(company_id)
+    return GetSetup(documents, dictation=is_configured(), client_lookup=decolecta.is_configured()).execute(company_id)
+
+
+@router.get("/clients/{number}", response_model=ClientFoundDTO, dependencies=[can_issue])
+def find_client(
+    company_id: UUID,
+    number: str = Path(pattern=r"^(\d{8}|\d{11})$"),
+    _: AuthenticatedUser = Depends(require_company_access),
+    registry: ClientRegistry = Depends(get_registry),
+) -> ClientFoundDTO:
+    return FindClient(registry).execute(number)
 
 
 @router.get("", response_model=list[ElectronicDocumentDTO])
