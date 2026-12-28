@@ -1,0 +1,46 @@
+"""Emission module domain — ports."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+from uuid import UUID
+
+from app.modules.emission.domain.entities import ElectronicDocument, Issuer
+from app.modules.emission.domain.enums import EmissionStatus, Environment
+
+
+@dataclass(frozen=True)
+class SunatAnswer:
+    status: EmissionStatus
+    code: str
+    message: str
+    cdr: bytes | None = None
+
+
+class DocumentRepository(Protocol):
+    def lock_issuer(self, company_id: UUID) -> Issuer:
+        """Reads the company and holds its row, so two emissions never take the same number."""
+        ...
+
+    def issuer(self, company_id: UUID) -> Issuer: ...
+    def get(self, company_id: UUID, document_id: UUID, *, lock: bool = False) -> ElectronicDocument | None: ...
+    def by_request(self, company_id: UUID, request_id: UUID) -> ElectronicDocument | None: ...
+    def by_share_token(self, token: str) -> ElectronicDocument | None:
+        """The only search without a company: the token itself is the permission."""
+        ...
+
+    def latest(self, company_id: UUID, limit: int) -> list[ElectronicDocument]: ...
+    def next_correlativo(self, company_id: UUID, environment: Environment, series: str) -> int: ...
+    def add(self, document: ElectronicDocument) -> None: ...
+    def save_answer(self, document: ElectronicDocument) -> None: ...
+    def commit(self) -> None: ...
+
+
+class SunatGateway(Protocol):
+    def sign(self, document: ElectronicDocument) -> tuple[bytes, str]:
+        """(signed XML, digest printed on the comprobante)."""
+        ...
+
+    def send(self, document: ElectronicDocument) -> SunatAnswer:
+        """Never raises for network trouble: it answers PENDIENTE."""
+        ...

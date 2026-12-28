@@ -1,6 +1,6 @@
 from typing import Annotated, Any, List
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 
 #: Environments where the insecure local defaults (JWT secret, demo passwords) are tolerated.
 LOCAL_ENVS = frozenset({"development", "test"})
@@ -55,6 +55,13 @@ class Settings(BaseSettings):
     storage_root: str = "./storage"
     max_upload_size_mb: int = 10
     allowed_upload_mime_types: Annotated[List[str], NoDecode] = Field(default=["text/csv", "application/vnd.ms-excel"])
+
+    # Dictated sales in «Emitir» (Google Gemini). Without a key the microphone stays off and the
+    # form works as always. Real customers' data needs a paid key: the free tier may use it.
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = "gemini-3.5-flash-lite"
+    #: minimal | low | medium | high: more care, a little slower.
+    gemini_thinking: str = "low"
 
     # Email / SMTP
     smtp_host: str = "localhost"

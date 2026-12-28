@@ -23,6 +23,7 @@ from app.modules.billing.presentation.router import router as billing_router, co
 from app.modules.suppliers.presentation.router import router as suppliers_router
 from app.modules.purchases.presentation.router import router as purchases_router
 from app.modules.invoicing.presentation.router import router as invoicing_router
+from app.modules.emission.presentation.router import router as emission_router, shared_router as emission_shared_router
 from app.modules.custom_fields.presentation.router import router as custom_fields_router, preferences_router
 
 api_router = APIRouter()
@@ -102,6 +103,10 @@ api_router.include_router(purchases_router, prefix="/companies/{company_id}/purc
 
 # Invoicing (Boleta / Factura)
 api_router.include_router(invoicing_router, prefix="/companies/{company_id}/invoices", tags=["Invoicing"])
+
+# Emission (boletas and facturas sent to SUNAT)
+api_router.include_router(emission_router, prefix="/companies/{company_id}/electronic-documents", tags=["Emission"])
+api_router.include_router(emission_shared_router, prefix="/comprobantes", tags=["Emission"])
 
 # Custom fields (user-defined columns) + saved UI preferences
 api_router.include_router(custom_fields_router, prefix="/companies/{company_id}/custom-fields", tags=["Custom Fields"])
