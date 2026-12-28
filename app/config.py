@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     #: minimal | low | medium | high: more care, a little slower.
     gemini_thinking: str = "low"
 
+    # Customer's name from the DNI or RUC in «Emitir» (Decolecta). Without a token it is typed.
+    client_lookup_token: SecretStr = SecretStr("")
+
     # Email / SMTP
     smtp_host: str = "localhost"
     smtp_port: int = 1025

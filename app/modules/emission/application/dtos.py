@@ -63,3 +63,5 @@ class EmissionSetupDTO(BaseModel):
     problem: str | None
     #: Whether a sale can be dictated (an AI key is configured).
     dictation: bool
+    #: Whether a DNI or RUC brings the customer's name (a registry token is configured).
+    client_lookup: bool

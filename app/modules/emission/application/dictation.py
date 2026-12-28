@@ -8,6 +8,7 @@ never saves or issues anything.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal, Protocol
 
@@ -20,6 +21,8 @@ from app.shared.domain.errors import ConflictError
 CENT = Decimal("0.01")
 MAX_LINES = 50
 MAX_DOUBTS = 6
+#: Extra listens for a DNI or RUC that does not add up.
+MAX_REREADS = 2
 
 NOT_UNDERSTOOD = "No se entendió el audio. Inténtalo otra vez, un poco más despacio, o escribe la venta."
 
@@ -54,6 +57,10 @@ class DictationContext(BaseModel):
 class Interpreter(Protocol):
     def interpret(self, audio: bytes, mime_type: str, context: DictationContext) -> object:
         """What was heard, shaped like `Heard`. Raises DictationFailedError."""
+        ...
+
+    def read_number(self, audio: bytes, mime_type: str, *, ruc: bool) -> str:
+        """Listens again, only for the customer's number. Raises DictationFailedError."""
         ...
 
 
@@ -186,17 +193,38 @@ def _phone(value: str) -> str:
     return digits
 
 
-def build_draft(heard: Heard, current: CurrentDraft | None = None) -> DictationDTO:
+def _expects_ruc(heard: Heard, number: str) -> bool:
+    return heard.document_type == "factura" or len(number) >= 11 or (heard.document_type == "unknown" and len(number) > 8)
+
+
+def _client_number(heard: Heard, more_readings: Sequence[str], doubts: list[str]) -> tuple[str, bool]:
+    """(DNI or RUC, whether it is a RUC). A RUC carries a check digit, so among several readings the
+    one that adds up is the good one. Digits are never guessed: what does not add up is asked."""
+    first = re.sub(r"\D", "", heard.client_doc_number)
+    if not first:
+        return "", heard.document_type == "factura"
+    is_ruc = _expects_ruc(heard, first)
+    size, name = (11, "RUC") if is_ruc else (8, "DNI")
+    valid = is_valid_ruc if is_ruc else is_valid_dni
+    readings = [first, *more_readings]
+    good = next((n for n in readings if valid(n)), None)
+    if good:
+        return good, is_ruc
+    number = min(readings, key=lambda n: abs(len(n) - size))  # the easiest one to correct
+    if len(number) == size:
+        doubts.append(f"El {name} {number} no es válido: algún dígito se oyó mal. Compáralo con el del cliente.")
+    else:
+        doubts.append(f"El {name} tiene {size} dígitos y escuché {len(number)}: {number[:20]}. Corrígelo.")
+    # A longer one is not cut: it would look complete and belong to somebody else.
+    return (number if len(number) <= size else ""), is_ruc
+
+
+def build_draft(heard: Heard, current: CurrentDraft | None = None, more_readings: Sequence[str] = ()) -> DictationDTO:
     if not (heard.lines or heard.client_doc_number or heard.client_name or heard.client_phone):
         raise DictationFailedError(message=NOT_UNDERSTOOD)
     doubts: list[str] = []
-    number = re.sub(r"\D", "", heard.client_doc_number)[:11]
     # A RUC always means factura; without one, what was said decides.
-    factura = heard.document_type == "factura" or len(number) == 11
-    if number and factura and not is_valid_ruc(number):
-        doubts.append(f"El RUC {number} no es válido. Revísalo.")
-    elif number and not factura and not is_valid_dni(number):
-        doubts.append(f"El DNI {number} no tiene 8 dígitos. Revísalo.")
+    number, factura = _client_number(heard, more_readings, doubts)
     if factura and heard.document_type == "boleta":
         doubts.append("Dijiste boleta, pero con un RUC corresponde factura.")
     phone = _phone(heard.client_phone)
@@ -234,4 +262,19 @@ class DictateDocument:
             heard = Heard.model_validate(self._interpreter.interpret(audio, mime_type, context))
         except ValidationError as error:
             raise DictationFailedError(message=NOT_UNDERSTOOD) from error
-        return build_draft(heard, context.current)
+        return build_draft(heard, context.current, self._read_again(heard, audio, mime_type))
+
+    def _read_again(self, heard: Heard, audio: bytes, mime_type: str) -> list[str]:
+        """More readings of a number that cannot be right, until one is. Usually none is needed."""
+        number = re.sub(r"\D", "", heard.client_doc_number)
+        ruc = _expects_ruc(heard, number)
+        valid = is_valid_ruc if ruc else is_valid_dni
+        readings: list[str] = []
+        while number and not valid(number) and len(readings) < MAX_REREADS:
+            try:
+                number = self._interpreter.read_number(audio, mime_type, ruc=ruc)
+            except DictationFailedError:
+                break  # the sale was understood: the number is left to be corrected by hand
+            readings.append(number)
+            number = number or "?"
+        return [n for n in readings if n]
