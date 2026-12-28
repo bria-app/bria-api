@@ -13,10 +13,10 @@ def create_access_token(subject: str | Any, extra_claims: Optional[Dict[str, Any
     encoded_jwt = jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
     return cast(str, encoded_jwt)
 
-def create_refresh_token(subject: str | Any) -> str:
+def create_refresh_token(subject: str | Any, extra_claims: Optional[Dict[str, Any]] = None) -> str:
     """Creates a long-lived refresh token for the given subject."""
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.refresh_token_expire_minutes)
-    to_encode = {"exp": expire, "sub": str(subject), "type": "refresh"}
+    to_encode = {**(extra_claims or {}), "exp": expire, "sub": str(subject), "type": "refresh"}
     encoded_jwt = jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
     return cast(str, encoded_jwt)
 

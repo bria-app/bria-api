@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
+from app.modules.auth.application.attempts import AttemptLimiter
 from app.modules.auth.application.dtos import TokenDTO
 from app.modules.auth.application.use_cases.authentication import (
     ChangePassword,
@@ -17,7 +18,9 @@ from app.modules.auth.application.use_cases.authentication import (
     RegisterAccount,
 )
 from app.modules.auth.presentation.dependencies import (
+    get_client_ip,
     get_company_repository,
+    get_password_attempts,
     get_user_repository,
 )
 from app.modules.auth.presentation.schemas import (
@@ -27,6 +30,7 @@ from app.modules.auth.presentation.schemas import (
     RegisterRequest,
 )
 from app.modules.companies.application.dtos import UserDTO
+from app.modules.companies.domain.credentials import ensure_new_password, normalize_email
 from app.modules.companies.domain.repositories import CompanyRepository, UserRepository
 from app.shared.presentation.deps import AuthenticatedUser, get_current_user
 from app.shared.presentation.schemas import MessageResponse, PlaceholderResponse
@@ -54,10 +58,12 @@ def register(
 def login(
     request: LoginRequest,
     users: UserRepository = Depends(get_user_repository),
+    attempts: AttemptLimiter = Depends(get_password_attempts),
+    ip: str = Depends(get_client_ip),
 ) -> TokenDTO:
-    return Login(users).execute(
-        identifier=request.identifier or request.email or "", password=request.password
-    )
+    identifier = normalize_email(request.identifier or request.email or "")
+    with attempts.attempt(identifier, ip):
+        return Login(users).execute(identifier=identifier, password=request.password)
 
 
 @router.post("/refresh-token", response_model=TokenDTO)
@@ -81,12 +87,16 @@ def update_password(
     request: ChangePasswordRequest,
     current_user: AuthenticatedUser = Depends(get_current_user),
     users: UserRepository = Depends(get_user_repository),
+    attempts: AttemptLimiter = Depends(get_password_attempts),
+    ip: str = Depends(get_client_ip),
 ) -> MessageResponse:
-    ChangePassword(users).execute(
-        current_user.user_id,
-        current_password=request.current_password,
-        new_password=request.new_password,
-    )
+    ensure_new_password(request.new_password, "new_password")  # not a guess: it must not count
+    with attempts.attempt(f"user:{current_user.user_id}", ip):
+        ChangePassword(users).execute(
+            current_user.user_id,
+            current_password=request.current_password,
+            new_password=request.new_password,
+        )
     return MessageResponse(message="Password updated successfully")
 
 

@@ -13,7 +13,7 @@ from app.bootstrap.routers import api_router
 from app.config import Settings, settings
 from app.shared.domain.errors import (
     DomainError, NotFoundError, ConflictError, 
-    ValidationError, UnauthorizedError, ForbiddenError
+    ValidationError, UnauthorizedError, ForbiddenError, TooManyAttemptsError
 )
 from app.shared.presentation.schemas import ErrorResponse
 from app.shared.infrastructure.database.database import engine
@@ -154,6 +154,14 @@ def create_app() -> FastAPI:
             headers={"WWW-Authenticate": "Bearer"},
         )
         
+    @app.exception_handler(TooManyAttemptsError)
+    async def too_many_attempts_handler(request: Request, exc: TooManyAttemptsError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content=ErrorResponse(code=exc.code, message=exc.message, details=exc.details).model_dump(),
+            headers={"Retry-After": str(exc.retry_after)},
+        )
+
     @app.exception_handler(ForbiddenError)
     async def forbidden_handler(request: Request, exc: ForbiddenError) -> JSONResponse:
         return JSONResponse(

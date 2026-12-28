@@ -24,6 +24,11 @@ class UnauthorizedError(DomainError):
     def __init__(self, message: str = "Inicia sesión para continuar.", details: Optional[Dict[str, Any]] = None):
         super().__init__(message=message, code="UNAUTHORIZED", details=details)
 
+class TooManyAttemptsError(DomainError):
+    def __init__(self, message: str, retry_after: int) -> None:
+        super().__init__(message=message, code="TOO_MANY_ATTEMPTS", details={"retry_after": retry_after})
+        self.retry_after = retry_after
+
 class ForbiddenError(DomainError):
     def __init__(self, message: str = "No tienes permiso para esta acción.", details: Optional[Dict[str, Any]] = None):
         super().__init__(message=message, code="FORBIDDEN", details=details)
