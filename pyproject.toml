@@ -18,7 +18,11 @@ dependencies = [
     "python-jose[cryptography]",
     "bcrypt",
     "python-multipart",
-    "httpx"
+    "httpx",
+    "cryptography",
+    "lxml",
+    "signxml>=4",
+    "reportlab"
 ]
 
 [project.optional-dependencies]

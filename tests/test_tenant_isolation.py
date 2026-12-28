@@ -15,9 +15,10 @@ import inspect
 import re
 from collections.abc import Generator
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.routing import APIRoute
@@ -70,6 +71,10 @@ CASES: list[Case] = [
     # invoicing
     Case("GET", "/invoices/{invoice_id}"),
     Case("POST", "/invoices/{invoice_id}/void", check="/invoices/{invoice_id}"),
+    # emission («Emitir»)
+    Case("POST", "/electronic-documents/{document_id}/send", check="/electronic-documents/{document_id}/xml"),
+    Case("GET", "/electronic-documents/{document_id}/pdf"),
+    Case("GET", "/electronic-documents/{document_id}/xml"),
     # custom fields
     Case("PATCH", "/custom-fields/{field_id}", {"label": "Hacked"}),
     Case("DELETE", "/custom-fields/{field_id}"),
@@ -277,6 +282,23 @@ def _seed_company_b(client: TestClient, b: Tenant) -> None:
         session.commit()
     assert run.id is not None
     b.ids["run_id"] = str(run.id)
+
+    # A comprobante of B (inserted directly: issuing one would call SUNAT).
+    from app.modules.emission.infrastructure.persistence.models import ElectronicDocumentModel
+
+    with factory() as session:
+        document = ElectronicDocumentModel(
+            company_id=UUID(b.company_id), request_id=uuid4(), environment="beta", document_type="boleta",
+            series="BP01", correlativo=1, issuer_ruc="20222222222", issuer_name="SECRETO-B", issuer_address="",
+            client_doc_type="none", client_doc_number="", client_name="", client_address="",
+            lines=[{"description": "x", "quantity": "1", "unit_price": "10.00"}],
+            subtotal=Decimal("8.47"), igv=Decimal("1.53"), total=Decimal("10.00"),
+            issued_at=datetime.now(timezone.utc), status="pendiente", sunat_code="", sunat_message="",
+            xml=b"<x>SECRETO-B</x>", xml_hash="", share_token="b" * 32,
+        )
+        session.add(document)
+        session.commit()
+        b.ids["document_id"] = str(document.id)
 
 
 @pytest.fixture(scope="module")
