@@ -5,6 +5,9 @@ CompanyRepository and UserRepository ports plus the shared security primitives.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+from functools import lru_cache
 from uuid import UUID
 
 from app.modules.auth.application.dtos import TokenDTO
@@ -35,12 +38,22 @@ from app.shared.infrastructure.security.jwt import (
 )
 
 
+@lru_cache(maxsize=1)
+def _nobodys_hash() -> str:
+    return hash_password("no account has this password")
+
+
+def _password_mark(user: User) -> str:
+    """Changes with the password and reveals nothing about it: ties a session to that password."""
+    return hashlib.sha256(user.hashed_password.encode()).hexdigest()[:16]
+
+
 def _issue_tokens(user: User) -> TokenDTO:
     """Build access + refresh tokens carrying tenant and role claims."""
     claims = {"company_id": str(user.company_id), "role": user.role.value}
     return TokenDTO(
         access_token=create_access_token(subject=str(user.id), extra_claims=claims),
-        refresh_token=create_refresh_token(subject=str(user.id)),
+        refresh_token=create_refresh_token(subject=str(user.id), extra_claims={"pwd": _password_mark(user)}),
     )
 
 
@@ -111,7 +124,9 @@ class Login:
                 if "@" in login
                 else self._users.get_by_username(login)
             )
-        if user is None or not verify_password(password, user.hashed_password):
+        # Checked even when there is no such account, so the time it takes does not reveal it.
+        correct = verify_password(password, user.hashed_password if user else _nobodys_hash())
+        if user is None or not correct:
             raise UnauthorizedError(message="Usuario o contraseña incorrectos")
         if user.status == UserStatus.DISABLED:
             raise ForbiddenError(message="Tu usuario está desactivado. Consulta con el administrador.")
@@ -136,6 +151,11 @@ class RefreshToken:
             raise UnauthorizedError(message="Tu usuario ya no existe. Consulta con el administrador.")
         if user.status == UserStatus.DISABLED:
             raise ForbiddenError(message="Tu usuario está desactivado. Consulta con el administrador.")
+        # A changed password ends the sessions opened with the old one (a lost phone). Tokens from
+        # before this mark existed have none: they still work until they expire.
+        mark = payload.get("pwd")
+        if mark is not None and not hmac.compare_digest(str(mark), _password_mark(user)):
+            raise UnauthorizedError(message="Tu contraseña cambió. Vuelve a iniciar sesión.")
         return _issue_tokens(user)
 
 

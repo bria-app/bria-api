@@ -4,9 +4,10 @@ Reuses the companies persistence repositories (auth has no entity of its own).
 """
 from __future__ import annotations
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
+from app.modules.auth.application.attempts import AttemptLimiter
 from app.modules.companies.infrastructure.persistence.repositories import (
     SqlCompanyRepository,
     SqlUserRepository,
@@ -20,3 +21,17 @@ def get_company_repository(db: Session = Depends(get_db, scope="function")) -> S
 
 def get_user_repository(db: Session = Depends(get_db, scope="function")) -> SqlUserRepository:
     return SqlUserRepository(db)
+
+
+#: One for the whole process.
+password_attempts = AttemptLimiter()
+
+
+def get_password_attempts() -> AttemptLimiter:
+    return password_attempts
+
+
+def get_client_ip(request: Request) -> str:
+    """Railway's edge writes `X-Real-IP` over whatever the caller sent; `client` is only its proxy.
+    Were it ever forged, the limit per account still holds."""
+    return (request.headers.get("x-real-ip") or (request.client.host if request.client else ""))[:64]
