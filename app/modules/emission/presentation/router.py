@@ -1,6 +1,9 @@
 """Emission module — boletas and facturas sent to SUNAT, with free-text lines (no inventory)."""
 from __future__ import annotations
 
+import io
+import zipfile
+from datetime import datetime
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
@@ -21,6 +24,7 @@ from app.modules.emission.application.dictation import (
 )
 from app.modules.emission.application.dtos import ElectronicDocumentDTO, EmissionSetupDTO
 from app.modules.emission.application.use_cases import (
+    CancelDocument,
     GetDocument,
     GetSetup,
     GetSharedDocument,
@@ -29,12 +33,14 @@ from app.modules.emission.application.use_cases import (
     ResendDocument,
 )
 from app.modules.emission.domain.entities import EmissionLine
-from app.modules.emission.domain.ports import SunatGateway
+from app.modules.emission.domain.enums import CancelReason, Environment
+from app.modules.emission.domain.ports import Activation, SunatGateway
 from app.modules.emission.infrastructure import decolecta
 from app.modules.emission.infrastructure.gemini import GeminiInterpreter, is_configured
 from app.modules.emission.infrastructure.pdf import render_pdf
-from app.modules.emission.infrastructure.persistence.repositories import SqlDocumentRepository
-from app.modules.emission.infrastructure.sunat.beta import SunatBetaGateway
+from app.modules.emission.infrastructure.persistence.repositories import SqlCredentialRepository, SqlDocumentRepository
+from app.modules.emission.infrastructure.retry import gateway
+from app.modules.emission.infrastructure.sunat.ubl import LIMA
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.shared.domain.errors import ValidationError
 from app.shared.infrastructure.database import get_db
@@ -78,14 +84,25 @@ class IssueRequest(BaseModel):
     client_name: Text = ""
     client_address: Text = ""
     lines: list[LineRequest] = Field(min_length=1, max_length=50)
+    #: What the screen said when she pressed. It must match, or nothing is issued.
+    environment: Environment = Environment.BETA
+
+
+class CancelRequest(BaseModel):
+    request_id: UUID
+    reason: CancelReason = CancelReason.CANCELLED
 
 
 def get_documents(db: Session = Depends(get_db, scope="function")) -> SqlDocumentRepository:
     return SqlDocumentRepository(db)
 
 
-def get_sunat() -> SunatGateway:
-    return SunatBetaGateway()
+def get_sunat(db: Session = Depends(get_db, scope="function")) -> SunatGateway:
+    return gateway(db)
+
+
+def get_activation(company_id: UUID, db: Session = Depends(get_db, scope="function")) -> Activation | None:
+    return SqlCredentialRepository(db).activation(company_id)
 
 
 def get_interpreter() -> Interpreter:
@@ -104,8 +121,11 @@ def get_setup(
     company_id: UUID,
     _: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
+    activation: Activation | None = Depends(get_activation),
 ) -> EmissionSetupDTO:
-    return GetSetup(documents, dictation=is_configured(), client_lookup=decolecta.is_configured()).execute(company_id)
+    return GetSetup(documents, dictation=is_configured(), client_lookup=decolecta.is_configured()).execute(
+        company_id, activation
+    )
 
 
 @router.get("/clients/{number}", response_model=ClientFoundDTO, dependencies=[can_issue])
@@ -135,9 +155,11 @@ def issue_document(
     _: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
     sunat: SunatGateway = Depends(get_sunat),
+    activation: Activation | None = Depends(get_activation),
 ) -> ElectronicDocumentDTO:
-    return IssueDocument(documents, sunat).execute(
+    return IssueDocument(documents, sunat, activation).execute(
         company_id,
+        expected=request.environment,
         request_id=request.request_id,
         document_type=request.document_type,
         client_doc_type=request.client_doc_type,
@@ -187,6 +209,42 @@ def resend_document(
     sunat: SunatGateway = Depends(get_sunat),
 ) -> ElectronicDocumentDTO:
     return ResendDocument(documents, sunat).execute(company_id, document_id)
+
+
+@router.post("/{document_id}/cancel", response_model=ElectronicDocumentDTO, status_code=201, dependencies=[can_issue])
+def cancel_document(
+    company_id: UUID,
+    document_id: UUID,
+    request: CancelRequest,
+    _: AuthenticatedUser = Depends(require_company_access),
+    documents: SqlDocumentRepository = Depends(get_documents),
+    sunat: SunatGateway = Depends(get_sunat),
+) -> ElectronicDocumentDTO:
+    """Returns the credit note."""
+    return CancelDocument(documents, sunat).execute(
+        company_id, document_id, request_id=request.request_id, reason=request.reason
+    )
+
+
+@router.get("/backup", dependencies=[can_issue])
+def download_backup(
+    company_id: UUID,
+    year: int = Query(ge=2020, le=2100),
+    month: int = Query(ge=1, le=12),
+    _: AuthenticatedUser = Depends(require_company_access),
+    documents: SqlDocumentRepository = Depends(get_documents),
+) -> Response:
+    """A month's signed XML and SUNAT's answers, to keep a copy outside bria."""
+    start = datetime(year, month, 1, tzinfo=LIMA)
+    end = datetime(year + month // 12, month % 12 + 1, 1, tzinfo=LIMA)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for d in documents.issued_between(company_id, start, end):
+            folder = "reales" if d.environment == Environment.PRODUCTION else "pruebas"
+            z.writestr(f"{folder}/{d.file_name}.xml", d.xml)
+            if d.cdr:
+                z.writestr(f"{folder}/R-{d.file_name}.xml", d.cdr)
+    return _file(out.getvalue(), f"comprobantes-{year}-{month:02d}.zip", "application/zip")
 
 
 def _file(content: bytes, name: str, media_type: str) -> Response:

@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     #: minimal | low | medium | high: more care, a little slower.
     gemini_thinking: str = "low"
 
+    # Ciphers each company's certificate and SOL user in «Emitir». Without it only test mode exists.
+    # Make one with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    emission_secret_key: SecretStr = SecretStr("")
+
     # Customer's name from the DNI or RUC in «Emitir» (Decolecta). Without a token it is typed.
     client_lookup_token: SecretStr = SecretStr("")
 

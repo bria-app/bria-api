@@ -5,10 +5,17 @@ from enum import StrEnum
 
 
 class Environment(StrEnum):
-    """Where a comprobante is sent. Only SUNAT's BETA exists for now: nothing issued there has
-    tax value. The production value is added together with the real certificate handling."""
+    """Where a comprobante is sent. Nothing issued in BETA has tax value."""
 
     BETA = "beta"
+    PRODUCTION = "produccion"
+
+
+class CancelReason(StrEnum):
+    """SUNAT catalog 09, only the ones that undo the whole comprobante."""
+
+    CANCELLED = "01"
+    RETURNED = "06"
 
 
 class EmissionStatus(StrEnum):

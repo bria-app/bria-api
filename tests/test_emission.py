@@ -28,7 +28,7 @@ from app.modules.emission.domain.enums import EmissionStatus
 from app.modules.emission.domain.ports import SunatAnswer
 from app.modules.emission.domain.words import amount_in_words
 from app.modules.emission.infrastructure.persistence.models import ElectronicDocumentModel
-from app.modules.emission.infrastructure.sunat import beta
+from app.modules.emission.infrastructure.sunat import beta, client as sunat_client
 from app.modules.emission.presentation.router import get_sunat
 from app.modules.inventory.infrastructure.persistence import models as inventory_models
 from app.modules.sales.infrastructure.persistence.models import SaleModel, SalesOrderModel
@@ -106,7 +106,7 @@ def test_the_same_request_never_issues_twice(client: TestClient, sunat: FakeSuna
 
 def test_no_answer_keeps_it_pending_and_resends_the_same_xml(client: TestClient, sunat: FakeSunat) -> None:
     headers, url = _setup(client)
-    sunat.answers = [SunatAnswer(EmissionStatus.PENDIENTE, "", beta.NO_ANSWER)]
+    sunat.answers = [SunatAnswer(EmissionStatus.PENDIENTE, "", sunat_client.NO_ANSWER)]
     d = client.post(url, headers=headers, json=_body()).json()
     assert d["status"] == "pendiente"
     again = client.post(f"{url}/{d['id']}/send", headers=headers).json()
@@ -204,7 +204,7 @@ def _cdr(code: str) -> bytes:
     (b"<html><h1>401 Authorization Required</h1><hr></html>", "pendiente"), (b"", "pendiente"),
 ])
 def test_reading_sunat_answers(content: bytes, status: str) -> None:
-    assert beta.read_answer(content).status == status
+    assert sunat_client.read_answer(content).status == status
 
 
 def test_network_failure_is_pending_and_only_beta_is_called(
@@ -216,7 +216,7 @@ def test_network_failure_is_pending_and_only_beta_is_called(
         urls.append(url)
         raise httpx.ConnectTimeout("sin red")
 
-    monkeypatch.setattr(beta.httpx, "post", broken)
+    monkeypatch.setattr(sunat_client.httpx, "post", broken)
     headers, url = _setup(client)
     assert client.post(url, headers=headers, json=_body()).json()["status"] == "pendiente"
     assert urls == ["https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService"]
@@ -238,7 +238,7 @@ def test_the_secret_link_waits_for_sunat(
     client: TestClient, sunat: FakeSunat, db_factory: sessionmaker[Session]
 ) -> None:
     headers, url = _setup(client)
-    sunat.answers = [SunatAnswer(EmissionStatus.PENDIENTE, "", beta.NO_ANSWER)]
+    sunat.answers = [SunatAnswer(EmissionStatus.PENDIENTE, "", sunat_client.NO_ANSWER)]
     d = client.post(url, headers=headers, json=_body()).json()
     assert d["share_token"] == ""
     with db_factory() as db:

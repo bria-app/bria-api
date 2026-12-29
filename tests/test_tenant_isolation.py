@@ -73,6 +73,7 @@ CASES: list[Case] = [
     Case("POST", "/invoices/{invoice_id}/void", check="/invoices/{invoice_id}"),
     # emission («Emitir»)
     Case("POST", "/electronic-documents/{document_id}/send", check="/electronic-documents/{document_id}/xml"),
+    Case("POST", "/electronic-documents/{document_id}/cancel", body={"request_id": "00000000-0000-4000-8000-000000000001"}),
     Case("GET", "/electronic-documents/{document_id}/pdf"),
     Case("GET", "/electronic-documents/{document_id}/xml"),
     # custom fields

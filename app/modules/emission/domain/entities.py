@@ -10,16 +10,27 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
-from app.modules.emission.domain.enums import EmissionStatus, Environment
+from app.modules.emission.domain.enums import CancelReason, EmissionStatus, Environment
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.modules.invoicing.domain.services import split_igv_inclusive
 
 CENT = Decimal("0.01")
 
-#: Test series, apart from the till's B001/F001 so neither numbering affects the other.
-SERIES: dict[tuple[Environment, DocumentType], str] = {
-    (Environment.BETA, DocumentType.BOLETA): "BP01",
-    (Environment.BETA, DocumentType.FACTURA): "FP01",
+#: Apart from the till's B001/F001 and from SUNAT's portal (EB01/E001), so no numbering affects
+#: another. The last value tells whether it is a credit note.
+SERIES: dict[tuple[Environment, DocumentType, bool], str] = {
+    (Environment.BETA, DocumentType.BOLETA, False): "BP01",
+    (Environment.BETA, DocumentType.FACTURA, False): "FP01",
+    (Environment.BETA, DocumentType.BOLETA, True): "BPN1",
+    (Environment.BETA, DocumentType.FACTURA, True): "FPN1",
+    (Environment.PRODUCTION, DocumentType.BOLETA, False): "BR01",
+    (Environment.PRODUCTION, DocumentType.FACTURA, False): "FR01",
+    (Environment.PRODUCTION, DocumentType.BOLETA, True): "BC01",
+    (Environment.PRODUCTION, DocumentType.FACTURA, True): "FC01",
+}
+CREDIT_NOTE_CODE = "07"
+CANCEL_REASON = {
+    CancelReason.CANCELLED: "Anulación de la operación", CancelReason.RETURNED: "Devolución total",
 }
 
 #: SUNAT catalog 01.
@@ -63,6 +74,15 @@ class Issuer:
     address: str
 
 
+@dataclass(frozen=True)
+class Correction:
+    """What a credit note undoes. `document_type` of the note is the one of that comprobante."""
+
+    document_id: UUID
+    number: str
+    reason: CancelReason
+
+
 @dataclass
 class ElectronicDocument:
     id: UUID
@@ -90,12 +110,20 @@ class ElectronicDocument:
     xml: bytes = b""
     xml_hash: str = ""
     cdr: bytes | None = None
+    #: Set only on a credit note.
+    corrects: Correction | None = None
+    #: Number of the credit note that undid this one (accepted, or on its way), or empty.
+    cancelled_by: str = ""
 
     @property
     def number(self) -> str:
         return f"{self.series}-{self.correlativo}"
 
     @property
+    def code(self) -> str:
+        return CREDIT_NOTE_CODE if self.corrects else DOCUMENT_CODE[self.document_type]
+
+    @property
     def file_name(self) -> str:
         """SUNAT's mandatory file name, without extension."""
-        return f"{self.issuer.ruc}-{DOCUMENT_CODE[self.document_type]}-{self.number}"
+        return f"{self.issuer.ruc}-{self.code}-{self.number}"

@@ -38,6 +38,10 @@ class ElectronicDocumentDTO(BaseModel):
     sunat_message: str
     #: Opens the PDF without an account. Empty until SUNAT accepts it.
     share_token: str
+    #: On a credit note, the comprobante it undoes. On that comprobante, the note that undid it.
+    corrects_number: str
+    cancelled_by: str
+    can_cancel: bool
 
     @classmethod
     def from_entity(cls, d: ElectronicDocument) -> ElectronicDocumentDTO:
@@ -52,10 +56,13 @@ class ElectronicDocumentDTO(BaseModel):
             subtotal=d.subtotal, igv=d.igv, total=d.total, issued_at=d.issued_at, status=d.status,
             sunat_code=d.sunat_code, sunat_message=d.sunat_message,
             share_token=d.share_token if d.status == EmissionStatus.ACEPTADO else "",
+            corrects_number=d.corrects.number if d.corrects else "", cancelled_by=d.cancelled_by,
+            can_cancel=d.status == EmissionStatus.ACEPTADO and not d.corrects and not d.cancelled_by,
         )
 
 
 class EmissionSetupDTO(BaseModel):
+    #: Where the next comprobante goes.
     environment: Environment
     issuer_name: str
     issuer_ruc: str
@@ -65,3 +72,16 @@ class EmissionSetupDTO(BaseModel):
     dictation: bool
     #: Whether a DNI or RUC brings the customer's name (a registry token is configured).
     client_lookup: bool
+
+
+class ActivationDTO(BaseModel):
+    """State of real issuing. It never carries a secret, not even back to its owner."""
+
+    #: Whether this server can issue for real, or why not.
+    unavailable: str | None
+    ruc: str
+    configured: bool
+    live: bool
+    certificate_name: str = ""
+    certificate_expires_at: datetime | None = None
+    sol_user_hint: str = ""

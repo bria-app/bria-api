@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import JSON, Integer, LargeBinary, Numeric, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Integer, LargeBinary, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.infrastructure.database import Base, TimestampMixin, UUIDMixin
@@ -47,3 +47,20 @@ class ElectronicDocumentModel(Base, UUIDMixin, TimestampMixin):
     xml: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     xml_hash: Mapped[str] = mapped_column(String(100), nullable=False)
     cdr: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    #: Only on a credit note: the comprobante it undoes.
+    corrects_id: Mapped[UUID | None] = mapped_column(index=True, nullable=True)
+    corrects_number: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    corrects_reason: Mapped[str | None] = mapped_column(String(2), nullable=True)
+
+
+class EmissionCredentialsModel(Base, UUIDMixin, TimestampMixin):
+    """What a company needs to issue for real. `sealed` is ciphered: see `vault`."""
+
+    __tablename__ = "emission_credentials"
+
+    company_id: Mapped[UUID] = mapped_column(unique=True, nullable=False)
+    sealed: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    certificate_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    certificate_expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    sol_user_hint: Mapped[str] = mapped_column(String(20), nullable=False)
+    live: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

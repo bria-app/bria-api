@@ -11,7 +11,7 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen.canvas import Canvas
 
-from app.modules.emission.domain.entities import CLIENT_DOC_CODE, DOCUMENT_CODE, ElectronicDocument
+from app.modules.emission.domain.entities import CANCEL_REASON, CLIENT_DOC_CODE, ElectronicDocument
 from app.modules.emission.domain.enums import EmissionStatus, Environment
 from app.modules.emission.domain.words import amount_in_words
 from app.modules.emission.infrastructure.sunat.ubl import LIMA
@@ -20,6 +20,10 @@ from app.modules.invoicing.domain.enums import DocumentType
 WIDTH, MARGIN, QR = 80 * mm, 5 * mm, 32 * mm
 REGULAR, BOLD = "Helvetica", "Helvetica-Bold"
 TITLE = {DocumentType.BOLETA: "BOLETA DE VENTA ELECTRÓNICA", DocumentType.FACTURA: "FACTURA ELECTRÓNICA"}
+
+
+def _title(d: ElectronicDocument) -> str:
+    return "NOTA DE CRÉDITO ELECTRÓNICA" if d.corrects else TITLE[d.document_type]
 
 
 def quantity(value: Decimal) -> str:
@@ -81,7 +85,7 @@ def _draw(t: _Ticket, d: ElectronicDocument) -> None:
     if d.issuer.address:
         t.text(d.issuer.address, center=True)
     t.rule()
-    t.text(TITLE[d.document_type], 9.5, BOLD, center=True)
+    t.text(_title(d), 9.5, BOLD, center=True)
     t.text(d.number, 11, BOLD, center=True)
     t.rule()
     t.text(f"Fecha: {issued:%d/%m/%Y %H:%M}")
@@ -90,7 +94,10 @@ def _draw(t: _Ticket, d: ElectronicDocument) -> None:
         t.text(f"{d.client_doc_type.value.upper()}: {d.client_doc_number}")
     if d.client_address:
         t.text(f"Dirección: {d.client_address}")
-    if d.document_type == DocumentType.FACTURA:
+    if d.corrects:
+        t.text(f"Modifica a: {d.corrects.number}")
+        t.text(f"Motivo: {CANCEL_REASON[d.corrects.reason]}")
+    elif d.document_type == DocumentType.FACTURA:
         t.text("Forma de pago: Contado")
     t.rule()
     for line in d.lines:
@@ -103,11 +110,13 @@ def _draw(t: _Ticket, d: ElectronicDocument) -> None:
     t.text(f"SON: {amount_in_words(d.total)}", 7)
     # RUC | tipo | serie | número | IGV | total | fecha | tipo doc. cliente | núm. doc. | resumen
     t.qr("|".join([
-        d.issuer.ruc, DOCUMENT_CODE[d.document_type], d.series, str(d.correlativo), str(d.igv), str(d.total),
+        d.issuer.ruc, d.code, d.series, str(d.correlativo), str(d.igv), str(d.total),
         f"{issued:%Y-%m-%d}", CLIENT_DOC_CODE[d.client_doc_type], d.client_doc_number or "-", d.xml_hash,
     ]))
     t.text(f"Resumen: {d.xml_hash}", 6, center=True)
-    t.text(f"Representación impresa de la {TITLE[d.document_type].lower()}.", 7, center=True)
+    t.text(f"Representación impresa de la {_title(d).lower()}.", 7, center=True)
+    if d.cancelled_by:
+        t.text(f"ANULADA CON LA NOTA DE CRÉDITO {d.cancelled_by}", 9, BOLD, center=True)
     if d.status == EmissionStatus.PENDIENTE:
         t.text("Pendiente de envío a SUNAT.", 8, BOLD, center=True)
     elif d.status == EmissionStatus.RECHAZADO:
@@ -122,7 +131,7 @@ def render_pdf(d: ElectronicDocument) -> bytes:
     height = -probe.y + MARGIN
     out = io.BytesIO()
     canvas = Canvas(out, pagesize=(WIDTH, height))
-    canvas.setTitle(f"{TITLE[d.document_type]} {d.number}")
+    canvas.setTitle(f"{_title(d)} {d.number}")
     _draw(_Ticket(canvas, height), d)
     canvas.save()
     return out.getvalue()
