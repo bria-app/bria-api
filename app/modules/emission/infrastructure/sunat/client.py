@@ -18,7 +18,7 @@ from signxml.algorithms import (
 )
 from signxml.signer import XMLSigner
 
-from app.modules.emission.domain.entities import ElectronicDocument
+from app.modules.emission.domain.entities import ALREADY_REGISTERED, ElectronicDocument
 from app.modules.emission.domain.enums import EmissionStatus
 from app.modules.emission.domain.ports import SunatAnswer
 from app.modules.emission.infrastructure.sunat.ubl import build_xml
@@ -27,8 +27,6 @@ logger = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 25
 NO_ANSWER = "SUNAT no respondió. El comprobante está guardado: vuelve a enviarlo en unos minutos."
-#: «Already registered»: it did arrive earlier, so it must be looked up and not issued again.
-ALREADY_REGISTERED = "1033"
 _BAD_USER = "SUNAT no aceptó el usuario secundario o su clave. Revísalos en Activar emisión real."
 #: Trouble with the SOL user. The comprobante is fine and is sent again once it is solved.
 ACCESS = {

@@ -44,20 +44,12 @@ from app.modules.emission.infrastructure.sunat.ubl import LIMA
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.shared.domain.errors import ValidationError
 from app.shared.infrastructure.database import get_db
+from app.shared.presentation.audio import read_voice
 from app.shared.presentation.deps import AuthenticatedUser, require_company_access, require_role
 
 router = APIRouter()
 #: Without a session, for the customer: only what a secret link opens.
 shared_router = APIRouter()
-
-
-#: What phones and browsers record, and the name Gemini knows each one by. A minute of voice is
-#: well under 1 MB; the limit only stops something that is not a dictation.
-AUDIO_TYPES = {
-    "audio/webm": "audio/webm", "audio/ogg": "audio/ogg", "audio/mp4": "audio/m4a", "audio/m4a": "audio/m4a",
-    "audio/x-m4a": "audio/m4a", "audio/aac": "audio/aac", "audio/mpeg": "audio/mp3", "audio/wav": "audio/wav",
-}
-MAX_AUDIO_BYTES = 4 * 1024 * 1024
 
 
 def _required(value: str) -> str:
@@ -175,28 +167,24 @@ def issue_document(
 @router.post("/dictation", response_model=DictationDTO, dependencies=[can_issue])
 def dictate_document(
     company_id: UUID,
-    audio: UploadFile = File(...),
+    audio: UploadFile | None = File(None),
+    text: str = Form("", max_length=500),
     current: str = Form("", max_length=60_000),
     _: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
     interpreter: Interpreter = Depends(get_interpreter),
 ) -> DictationDTO:
-    """Fills the form from a recording, or updates what it already has (`current`, as JSON).
+    """Fills the form from a recording (or the same thing written, `text`), or updates what it already has (`current`, as JSON).
     Nothing is saved or issued."""
-    mime_type = AUDIO_TYPES.get((audio.content_type or "").split(";")[0].strip().lower())
-    if mime_type is None:
-        raise ValidationError(message="Este celular grabó en un formato que no podemos leer. Escribe la venta.")
-    content = audio.file.read(MAX_AUDIO_BYTES + 1)
-    if len(content) > MAX_AUDIO_BYTES:
-        raise ValidationError(message="El audio es muy largo. Graba menos de un minuto.")
-    if not content:
-        raise ValidationError(message="El audio llegó vacío. Grábalo otra vez.")
+    if not audio and not text.strip():
+        raise ValidationError(message="Dicta o escribe la venta.")
+    content, mime_type = read_voice(audio) if audio else (b"", "")
     try:
         draft = CurrentDraft.model_validate_json(current) if current else None
     except InvalidBody as error:
         raise ValidationError(message="No pudimos leer lo que ya estaba escrito. Actualiza la página.") from error
     sold = (line.description for document in documents.latest(company_id, 50) for line in document.lines)
-    context = DictationContext(known_products=list(dict.fromkeys(sold))[:40], current=draft)
+    context = DictationContext(known_products=list(dict.fromkeys(sold))[:40], current=draft, text="" if audio else text.strip())
     return DictateDocument(interpreter).execute(content, mime_type, context)
 
 

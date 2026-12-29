@@ -47,6 +47,8 @@ Campos:
     «each»: dijo que es de cada uno («a 90», «a 90 cada uno», «90 la unidad», «cada uno a 90»), o es un solo producto.
     «total»: dijo que es por todos («los dos por 250», «250 los dos», «250 por ambos», «de ambos es 250», «por todo 180», «en total 180»).
     «unclear»: son varios y solo dijo el monto («dos pantalones 250», «dos camisas en 290»). No adivines.
+- intent: «other» SOLO si no dicta ni corrige una venta y pide otra cosa: ir a otra pantalla («llévame al inicio») o saber algo («cuánto vendí hoy»).
+  En cualquier otro caso, «sale».
 - doubts: preguntas cortas en español SOLO si una palabra o cifra se oyó mal. No preguntes por datos que no mencionó ni por amount_is.
 Deja vacío lo que no dijo. Si se corrige («no, mejor tres»), vale lo último. Si en el audio no hay nada de una venta, deja todo vacío.
 Las palabras entre «» de estas instrucciones son ejemplos de forma: nunca las copies como si las hubieras oído."""
@@ -68,6 +70,8 @@ def instructions(context: DictationContext) -> str:
         text += PRODUCTS + json.dumps(context.known_products, ensure_ascii=False)
     if context.current:
         text += CURRENT + context.current.model_dump_json()
+    if context.text:
+        text += "\n\nNo hay audio. Lo que dictó, escrito: " + json.dumps(context.text, ensure_ascii=False)
     return text
 
 
@@ -96,10 +100,11 @@ SCHEMA: dict[str, Any] = {
             },
         },
         "doubts": {"type": "array", "items": _STRING},
+        "intent": {"type": "string", "enum": ["sale", "other"]},
     },
     "required": [
         "transcript", "document_type", "client_doc_number", "client_name", "client_address", "client_phone", "lines",
-        "doubts",
+        "doubts", "intent",
     ],
 }
 
@@ -142,10 +147,56 @@ def read_output(payload: object) -> object:
         raise DictationFailedError(message=NOT_UNDERSTOOD) from error
 
 
+def ask(
+    prompt: str, schema: dict[str, Any], thinking: str, audio: tuple[bytes, str] | None, seconds: float, model: str = "",
+) -> object:
+    """One question to Gemini, with a recording (bytes and type) or without. Raises DictationFailedError."""
+    if not is_configured():
+        raise DictationFailedError(message="El dictado por voz todavía no está activado. Escribe la venta.")
+    content: list[dict[str, str]] = [{"type": "text", "text": prompt}]
+    if audio:
+        content.append({"type": "audio", "data": base64.b64encode(audio[0]).decode(), "mime_type": audio[1]})
+    body = {
+        "model": model or settings.gemini_model,
+        "store": False,
+        "input": content,
+        "response_format": {"type": "text", "mime_type": "application/json", "schema": schema},
+        "generation_config": {"thinking_level": thinking},
+    }
+    deadline = time.monotonic() + seconds
+    for wait in (*RETRY_WAITS, None):
+        busy = False
+        try:
+            response = httpx.post(
+                URL,
+                headers={
+                    "x-goog-api-key": settings.gemini_api_key.get_secret_value().strip(),
+                    "Api-Revision": API_REVISION,
+                },
+                json=body,
+                timeout=max(1.0, deadline - time.monotonic()),
+            )
+            response.raise_for_status()
+            return read_output(response.json())
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            logger.warning("Gemini answered HTTP %d to a dictation", status)
+            if status == 429:
+                raise DictationFailedError(message=TOO_MANY) from None
+            busy = status >= 500
+        except (httpx.HTTPError, ValueError) as error:
+            logger.warning("Gemini did not answer a dictation: %s", type(error).__name__)
+        # Google is often overloaded for a second or two: that alone is worth another try.
+        if not busy or wait is None or time.monotonic() + wait >= deadline:
+            break
+        time.sleep(wait)
+    raise DictationFailedError(message=UNAVAILABLE)
+
+
 class GeminiInterpreter:
     def read_number(self, audio: bytes, mime_type: str, *, ruc: bool) -> str:
         prompt = NUMBER_PROMPT.format(kind="RUC (11 dígitos, casi siempre empieza con 10 o 20)" if ruc else "DNI (8 dígitos)", size=11 if ruc else 8)
-        answer = self._ask(prompt, NUMBER_SCHEMA, NUMBER_THINKING, audio, mime_type, NUMBER_SECONDS)
+        answer = ask(prompt, NUMBER_SCHEMA, NUMBER_THINKING, (audio, mime_type), NUMBER_SECONDS)
         parts = answer.get("parts") if isinstance(answer, dict) else None
         return "".join(
             c for part in (parts if isinstance(parts, list) else []) if isinstance(part, dict)
@@ -153,46 +204,4 @@ class GeminiInterpreter:
         )
 
     def interpret(self, audio: bytes, mime_type: str, context: DictationContext) -> object:
-        return self._ask(instructions(context), SCHEMA, settings.gemini_thinking, audio, mime_type, TOTAL_SECONDS)
-
-    def _ask(self, prompt: str, schema: dict[str, Any], thinking: str, audio: bytes, mime_type: str, seconds: float) -> object:
-        if not is_configured():
-            raise DictationFailedError(message="El dictado por voz todavía no está activado. Escribe la venta.")
-        body = {
-            "model": settings.gemini_model,
-            "store": False,
-            "input": [
-                {"type": "text", "text": prompt},
-                {"type": "audio", "data": base64.b64encode(audio).decode(), "mime_type": mime_type},
-            ],
-            "response_format": {"type": "text", "mime_type": "application/json", "schema": schema},
-            "generation_config": {"thinking_level": thinking},
-        }
-        deadline = time.monotonic() + seconds
-        for wait in (*RETRY_WAITS, None):
-            busy = False
-            try:
-                response = httpx.post(
-                    URL,
-                    headers={
-                        "x-goog-api-key": settings.gemini_api_key.get_secret_value().strip(),
-                        "Api-Revision": API_REVISION,
-                    },
-                    json=body,
-                    timeout=max(1.0, deadline - time.monotonic()),
-                )
-                response.raise_for_status()
-                return read_output(response.json())
-            except httpx.HTTPStatusError as error:
-                status = error.response.status_code
-                logger.warning("Gemini answered HTTP %d to a dictation", status)
-                if status == 429:
-                    raise DictationFailedError(message=TOO_MANY) from None
-                busy = status >= 500
-            except (httpx.HTTPError, ValueError) as error:
-                logger.warning("Gemini did not answer a dictation: %s", type(error).__name__)
-            # Google is often overloaded for a second or two: that alone is worth another try.
-            if not busy or wait is None or time.monotonic() + wait >= deadline:
-                break
-            time.sleep(wait)
-        raise DictationFailedError(message=UNAVAILABLE)
+        return ask(instructions(context), SCHEMA, settings.gemini_thinking, (audio, mime_type) if audio else None, TOTAL_SECONDS)

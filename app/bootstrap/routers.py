@@ -25,6 +25,7 @@ from app.modules.purchases.presentation.router import router as purchases_router
 from app.modules.invoicing.presentation.router import router as invoicing_router
 from app.modules.emission.presentation.router import router as emission_router, shared_router as emission_shared_router
 from app.modules.emission.presentation.activation_router import router as emission_activation_router
+from app.modules.assistant.presentation.router import router as assistant_router
 from app.modules.custom_fields.presentation.router import router as custom_fields_router, preferences_router
 
 api_router = APIRouter()
@@ -111,6 +112,9 @@ api_router.include_router(
 )
 api_router.include_router(emission_router, prefix="/companies/{company_id}/electronic-documents", tags=["Emission"])
 api_router.include_router(emission_shared_router, prefix="/comprobantes", tags=["Emission"])
+
+# Assistant («Habla con bria»): questions by voice or text, read only
+api_router.include_router(assistant_router, prefix="/companies/{company_id}/assistant", tags=["Assistant"])
 
 # Custom fields (user-defined columns) + saved UI preferences
 api_router.include_router(custom_fields_router, prefix="/companies/{company_id}/custom-fields", tags=["Custom Fields"])
