@@ -6,13 +6,14 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.modules.companies.infrastructure.persistence.models import CompanyModel
-from app.modules.emission.domain.entities import Correction, ElectronicDocument, EmissionLine, Issuer
+from app.modules.emission.domain.entities import ALREADY_REGISTERED, Correction, ElectronicDocument, EmissionLine, Issuer
 from app.modules.emission.domain.enums import CancelReason, EmissionStatus, Environment
 from app.modules.emission.infrastructure.persistence.models import ElectronicDocumentModel as Model
+from app.modules.emission.infrastructure.persistence.models import EmissionCounterModel as Counter
 from app.modules.emission.infrastructure.persistence.models import EmissionCredentialsModel
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.modules.emission.domain.ports import Activation, Credentials
@@ -103,9 +104,42 @@ class SqlDocumentRepository:
                 Model.company_id == company_id, Model.environment == environment.value, Model.series == series
             )
         ).scalar_one()
-        return (last or 0) + 1
+        counter = self._counter(company_id, environment, series)
+        return max(last or 0, counter.last if counter else 0) + 1
+
+    def _counter(self, company_id: UUID, environment: Environment, series: str) -> Counter | None:
+        return self._session.execute(select(Counter).where(
+            Counter.company_id == company_id, Counter.environment == environment.value, Counter.series == series
+        )).scalar_one_or_none()
+
+    def _count_up_to(self, company_id: UUID, environment: Environment, series: str, number: int) -> Counter:
+        counter = self._counter(company_id, environment, series)
+        if counter is None:
+            counter = Counter(company_id=company_id, environment=environment.value, series=series, last=0, confirmed=0)
+            self._session.add(counter)
+        counter.last = max(counter.last, number)
+        return counter
+
+    def confirm_number(self, company_id: UUID, environment: Environment, series: str, number: int) -> None:
+        counter = self._count_up_to(company_id, environment, series, number)
+        counter.confirmed = max(counter.confirmed, number)
+        self._session.flush()
+
+    def clash(self, company_id: UUID, environment: Environment) -> str:
+        rows = self._session.execute(
+            select(Model.series, Model.correlativo).outerjoin(Counter, and_(
+                Counter.company_id == Model.company_id, Counter.environment == Model.environment,
+                Counter.series == Model.series,
+            )).where(
+                Model.company_id == company_id, Model.environment == environment.value,
+                Model.status == EmissionStatus.PENDIENTE.value, Model.sunat_code == ALREADY_REGISTERED,
+                Model.correlativo > func.coalesce(Counter.confirmed, 0),
+            ).order_by(Model.issued_at.desc()).limit(1)
+        ).first()
+        return f"{rows.series}-{rows.correlativo}" if rows else ""
 
     def add(self, d: ElectronicDocument) -> None:
+        self._count_up_to(d.company_id, d.environment, d.series, d.correlativo)
         self._session.add(Model(
             id=d.id, company_id=d.company_id, request_id=d.request_id, environment=d.environment.value,
             document_type=d.document_type.value, series=d.series, correlativo=d.correlativo,

@@ -310,3 +310,42 @@ def test_backup_of_a_month(client: TestClient, net: FakeSunat) -> None:
     with zipfile.ZipFile(io.BytesIO(res.content)) as z:
         assert sorted(z.namelist()) == [f"reales/{RUC}-03-BR01-1.xml", f"reales/R-{RUC}-03-BR01-1.xml"]
     assert client.get(f"{url}/backup", headers=headers, params={"year": 2025, "month": 12}).status_code == 200
+
+
+TAKEN = b"<S><Fault><faultcode>soap-env:Client.1033</faultcode><faultstring>El comprobante fue registrado previamente</faultstring></Fault></S>"
+
+
+def _number(client: TestClient, headers: dict[str, str], url: str, last: int, **changes: Any) -> httpx.Response:
+    return client.put(f"{url}/activation/numbering", headers=headers, json={"series": "BR01", "last": last, "password": "secret123", **changes})
+
+
+def test_numbers_never_go_back_even_if_comprobantes_disappear(
+    client: TestClient, net: FakeSunat, db_factory: sessionmaker[Session]
+) -> None:
+    headers, url = _live(client)
+    assert [client.post(url, headers=headers, json=_body(**REAL)).json()["number"] for _ in range(2)] == ["BR01-1", "BR01-2"]
+    with db_factory() as session:
+        session.query(ElectronicDocumentModel).delete()
+        session.commit()
+    assert client.post(url, headers=headers, json=_body(**REAL)).json()["number"] == "BR01-3"
+    assert _number(client, headers, url, 1).json()["numbering"][0]["next"] == 4  # never lowered
+    assert _number(client, headers, url, 40).json()["numbering"][0] == {"series": "BR01", "name": "Boletas", "next": 41}
+    assert client.post(url, headers=headers, json=_body(**REAL)).json()["number"] == "BR01-41"
+
+
+def test_a_number_sunat_already_had_stops_everything_until_the_owner_checks(client: TestClient, net: FakeSunat) -> None:
+    headers, url = _live(client)
+    net.bill = TAKEN
+    assert client.post(url, headers=headers, json=_body(**REAL)).json()["status"] == "pendiente"
+    net.bill = _cdr("0")
+    sent = len(net.calls)
+    res = client.post(url, headers=headers, json=_body(**REAL))
+    assert res.status_code >= 400 and "BR01-1" in res.json()["message"] and len(net.calls) == sent
+    assert "BR01-1" in client.get(f"{url}/setup", headers=headers).json()["problem"]
+    assert client.get(f"{url}/activation", headers=headers).json()["clash"] == "BR01-1"
+
+    assert _number(client, headers, url, 0).status_code == 422
+    assert _number(client, headers, url, 7, password="otra").status_code == 422
+    assert _number(client, headers, url, 7, series="B001").status_code == 422
+    assert _number(client, headers, url, 7).json()["clash"] == ""
+    assert client.post(url, headers=headers, json=_body(**REAL)).json()["number"] == "BR01-8"

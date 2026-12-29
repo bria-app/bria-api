@@ -37,6 +37,17 @@ def activation_problem(activation: Activation | None) -> str | None:
     return None
 
 
+def numbering_problem(documents: DocumentRepository, company_id: UUID, environment: Environment) -> str | None:
+    """Goes on only after a person looks: the next numbers could be taken as well (a restored copy)."""
+    taken = documents.clash(company_id, environment) if environment == Environment.PRODUCTION else ""
+    if not taken:
+        return None
+    return (
+        f"SUNAT ya tenía registrado el número {taken}. bria se detuvo para no repetir números. "
+        "El dueño debe revisar el último número en SUNAT y escribirlo en Activar emisión real."
+    )
+
+
 class GetSetup:
     def __init__(self, documents: DocumentRepository, *, dictation: bool, client_lookup: bool = False) -> None:
         self._documents = documents
@@ -45,9 +56,11 @@ class GetSetup:
 
     def execute(self, company_id: UUID, activation: Activation | None = None) -> EmissionSetupDTO:
         issuer = self._documents.issuer(company_id)
+        environment = current_environment(activation)
         return EmissionSetupDTO(
-            environment=current_environment(activation), issuer_name=issuer.name, issuer_ruc=issuer.ruc,
-            problem=issuer_problem(issuer) or activation_problem(activation),
+            environment=environment, issuer_name=issuer.name, issuer_ruc=issuer.ruc,
+            problem=issuer_problem(issuer) or activation_problem(activation)
+            or numbering_problem(self._documents, company_id, environment),
             dictation=self._dictation, client_lookup=self._client_lookup,
         )
 
@@ -128,7 +141,10 @@ class IssueDocument:
         environment = current_environment(self._activation)
         if expected != environment:
             raise ModeChangedError(message=MODE_CHANGED)
-        problem = issuer_problem(issuer) or activation_problem(self._activation)
+        problem = (
+            issuer_problem(issuer) or activation_problem(self._activation)
+            or numbering_problem(self._documents, company_id, environment)
+        )
         if problem:
             raise InvalidInvoiceError(message=problem)
         if any(line.total <= 0 for line in lines):
@@ -188,6 +204,9 @@ class CancelDocument:
             raise InvalidInvoiceError(message="Solo se anula un comprobante que SUNAT ya aceptó.")
         if original.cancelled_by:
             raise InvalidInvoiceError(message=f"Ya se anuló con la nota de crédito {original.cancelled_by}.")
+        problem = numbering_problem(self._documents, company_id, original.environment)
+        if problem:
+            raise InvalidInvoiceError(message=problem)
         series = SERIES[(original.environment, original.document_type, True)]
         note = replace(
             original, id=uuid4(), request_id=request_id, series=series,

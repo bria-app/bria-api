@@ -60,12 +60,19 @@ class Settings(BaseSettings):
     # form works as always. Real customers' data needs a paid key: the free tier may use it.
     gemini_api_key: SecretStr = SecretStr("")
     gemini_model: str = "gemini-3.5-flash-lite"
+    #: Asked as well when the first one is slow to understand a question: its capacity is apart.
+    gemini_backup_model: str = "gemini-3.1-flash-lite"
+    #: Reads bria's answers aloud where the device has no Spanish voice.
+    gemini_voice_model: str = "gemini-3.8-flash-lite-tts"
     #: minimal | low | medium | high: more care, a little slower.
     gemini_thinking: str = "low"
 
     # Ciphers each company's certificate and SOL user in «Emitir». Without it only test mode exists.
     # Make one with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     emission_secret_key: SecretStr = SecretStr("")
+
+    # Folder for a daily copy of the database, on a disk of its own (a Railway volume). Empty = none.
+    backup_dir: str = ""
 
     # Customer's name from the DNI or RUC in «Emitir» (Decolecta). Without a token it is typed.
     client_lookup_token: SecretStr = SecretStr("")

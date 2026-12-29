@@ -14,12 +14,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.emission.application.use_cases import ResendDocument
+from app.modules.emission.domain.entities import ALREADY_REGISTERED
 from app.modules.emission.domain.enums import EmissionStatus, Environment
 from app.modules.emission.domain.ports import SunatGateway
 from app.modules.emission.infrastructure.persistence.models import ElectronicDocumentModel as Model
 from app.modules.emission.infrastructure.persistence.repositories import SqlCredentialRepository, SqlDocumentRepository
 from app.modules.emission.infrastructure.sunat.beta import SunatBetaGateway
-from app.modules.emission.infrastructure.sunat.client import ALREADY_REGISTERED
 from app.modules.emission.infrastructure.sunat.production import SunatByEnvironment, SunatProductionGateway
 
 logger = logging.getLogger(__name__)

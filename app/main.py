@@ -17,6 +17,7 @@ from app.shared.domain.errors import (
     ValidationError, UnauthorizedError, ForbiddenError, TooManyAttemptsError
 )
 from app.shared.presentation.schemas import ErrorResponse
+from app.shared.infrastructure.backup import folder, keep_backing_up
 from app.shared.infrastructure.database.database import SessionLocal, engine
 from app.modules.emission.infrastructure import vault
 from app.modules.emission.infrastructure.retry import keep_sending
@@ -77,11 +78,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             logger.exception("Could not recover stale forecast runs at startup.")
     # Only the published server issues for real, so only it has something to send again.
     sender = asyncio.create_task(keep_sending(SessionLocal)) if settings.is_production and vault.is_configured() else None
+    copier = asyncio.create_task(keep_backing_up(engine)) if folder() else None
     yield
 
     # Shutdown
-    if sender:
-        sender.cancel()
+    for task in (sender, copier):
+        if task:
+            task.cancel()
     engine.dispose()
 
 def create_app() -> FastAPI:

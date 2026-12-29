@@ -52,6 +52,8 @@ class DictationContext(BaseModel):
     #: What this shop sells, to recognise the words: names only, never prices or customers.
     known_products: list[str] = Field(default_factory=list)
     current: CurrentDraft | None = None
+    #: The sale written instead of said; then there is no audio.
+    text: str = ""
 
 
 class Interpreter(Protocol):
@@ -98,6 +100,7 @@ class Heard(BaseModel):
     client_phone: Text = ""
     lines: list[HeardLine] = Field(default_factory=list)
     doubts: list[Text] = Field(default_factory=list)
+    intent: Literal["sale", "other"] = "sale"
 
 
 class PartDTO(BaseModel):
@@ -129,6 +132,8 @@ class DictationDTO(BaseModel):
     client_phone: str
     lines: list[DraftLineDTO]
     doubts: list[str]
+    #: Not a sale: she asked for something else («llévame al inicio»). The rest is empty.
+    other: bool = False
 
 
 def _plain(value: Decimal) -> str:
@@ -262,7 +267,13 @@ class DictateDocument:
             heard = Heard.model_validate(self._interpreter.interpret(audio, mime_type, context))
         except ValidationError as error:
             raise DictationFailedError(message=NOT_UNDERSTOOD) from error
-        return build_draft(heard, context.current, self._read_again(heard, audio, mime_type))
+        # A correction comes back with the lines of the form, so there only the intent tells.
+        if heard.intent == "other" and (context.current or not heard.lines):
+            return DictationDTO(
+                transcript=heard.transcript, document_type=DocumentType.BOLETA, client_doc_number="", client_name="",
+                client_address="", client_phone="", lines=[], doubts=[], other=True,
+            )
+        return build_draft(heard, context.current, self._read_again(heard, audio, mime_type) if audio else [])
 
     def _read_again(self, heard: Heard, audio: bytes, mime_type: str) -> list[str]:
         """More readings of a number that cannot be right, until one is. Usually none is needed."""

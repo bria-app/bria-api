@@ -74,6 +74,14 @@ class EmissionSetupDTO(BaseModel):
     client_lookup: bool
 
 
+class SeriesDTO(BaseModel):
+    """Where a real series goes. The numbers are bria's own: SUNAT's portal uses other series."""
+
+    series: str
+    name: str
+    next: int
+
+
 class ActivationDTO(BaseModel):
     """State of real issuing. It never carries a secret, not even back to its owner."""
 
@@ -85,3 +93,8 @@ class ActivationDTO(BaseModel):
     certificate_name: str = ""
     certificate_expires_at: datetime | None = None
     sol_user_hint: str = ""
+    numbering: list[SeriesDTO] = []
+    #: A number SUNAT already had. Nothing is issued until the owner checks it.
+    clash: str = ""
+    #: When the last automatic copy of the database was made; null when there is none.
+    last_backup_at: datetime | None = None

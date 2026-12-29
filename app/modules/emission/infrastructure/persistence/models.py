@@ -53,6 +53,20 @@ class ElectronicDocumentModel(Base, UUIDMixin, TimestampMixin):
     corrects_reason: Mapped[str | None] = mapped_column(String(2), nullable=True)
 
 
+class EmissionCounterModel(Base, UUIDMixin, TimestampMixin):
+    """The highest number each series has reached. It only goes up, even if comprobantes are missing."""
+
+    __tablename__ = "emission_counters"
+    __table_args__ = (UniqueConstraint("company_id", "environment", "series", name="uq_emission_counters_series"),)
+
+    company_id: Mapped[UUID] = mapped_column(nullable=False)
+    environment: Mapped[str] = mapped_column(String(10), nullable=False)
+    series: Mapped[str] = mapped_column(String(4), nullable=False)
+    last: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: Up to where the owner checked the series in SUNAT.
+    confirmed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class EmissionCredentialsModel(Base, UUIDMixin, TimestampMixin):
     """What a company needs to issue for real. `sealed` is ciphered: see `vault`."""
 

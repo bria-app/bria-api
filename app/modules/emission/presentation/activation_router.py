@@ -4,26 +4,34 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.modules.auth.application.attempts import AttemptLimiter
 from app.modules.auth.presentation.dependencies import get_client_ip, get_password_attempts, get_user_repository
 from app.modules.companies.domain.repositories import UserRepository
-from app.modules.emission.application.dtos import ActivationDTO
+from app.modules.emission.application.dtos import ActivationDTO, SeriesDTO
 from app.modules.emission.application.use_cases import issuer_problem
+from app.modules.emission.domain.entities import SERIES
+from app.modules.emission.domain.enums import Environment
 from app.modules.emission.domain.ports import Credentials
 from app.modules.emission.infrastructure import vault
 from app.modules.emission.infrastructure.certificate import read_certificate
 from app.modules.emission.infrastructure.persistence.repositories import SqlCredentialRepository, SqlDocumentRepository
 from app.modules.emission.infrastructure.sunat import production
 from app.shared.domain.errors import ConflictError, ValidationError
+from app.shared.infrastructure import backup
 from app.shared.infrastructure.database import get_db
 from app.shared.infrastructure.security.hashing import verify_password
 from app.shared.presentation.deps import AuthenticatedUser, require_company_access, require_role
 
 router = APIRouter(dependencies=[Depends(require_role("owner"))])
+REAL = Environment.PRODUCTION
+REAL_SERIES = {
+    series: f"{'Notas de crédito de ' if note else ''}{kind.value}s".capitalize()
+    for (environment, kind, note), series in SERIES.items() if environment == REAL
+}
 MAX_CERTIFICATE_BYTES = 100 * 1024
 
 
@@ -49,7 +57,8 @@ class _Owner:
     ) -> None:
         self.company_id, self.user, self._users, self._attempts, self._ip = company_id, user, users, attempts, ip
         self.credentials = SqlCredentialRepository(db)
-        self.issuer = SqlDocumentRepository(db).issuer(company_id)
+        self.documents = SqlDocumentRepository(db)
+        self.issuer = self.documents.issuer(company_id)
 
     def confirm(self, password: SecretStr) -> None:
         """An unlocked phone left on the counter must not be enough."""
@@ -65,6 +74,12 @@ class _Owner:
             live=bool(found and found.live), certificate_name=found.certificate_name if found else "",
             certificate_expires_at=found.certificate_expires_at if found else None,
             sol_user_hint=found.sol_user_hint if found else "",
+            numbering=[
+                SeriesDTO(series=s, name=name, next=self.documents.next_correlativo(self.company_id, REAL, s))
+                for s, name in REAL_SERIES.items()
+            ],
+            clash=self.documents.clash(self.company_id, REAL),
+            last_backup_at=backup.last_copy(),
         )
 
     def require_available(self) -> None:
@@ -127,6 +142,27 @@ def set_live(request: LiveRequest, owner: _Owner = Depends()) -> ActivationDTO:
         if problem:
             raise ConflictError(message=problem)
     owner.credentials.set_live(owner.company_id, request.live)
+    return owner.state()
+
+
+class NumberingRequest(BaseModel):
+    series: str
+    #: The last one that appears in SUNAT for that series.
+    last: int = Field(ge=0, le=9_000_000)
+    password: SecretStr
+
+
+@router.put("/numbering", response_model=ActivationDTO)
+def confirm_numbering(request: NumberingRequest, owner: _Owner = Depends()) -> ActivationDTO:
+    """Goes on after the last number SUNAT has. It can only move forward."""
+    owner.confirm(request.password)
+    if request.series not in REAL_SERIES:
+        raise ValidationError(message="Esa serie no es de bria.")
+    owner.documents.lock_issuer(owner.company_id)
+    clash = owner.documents.clash(owner.company_id, REAL)
+    if clash.startswith(f"{request.series}-") and request.last < int(clash.split("-")[1]):
+        raise ValidationError(message=f"SUNAT ya tiene el {clash}: escribe ese número o uno mayor.")
+    owner.documents.confirm_number(owner.company_id, REAL, request.series, request.last)
     return owner.state()
 
 

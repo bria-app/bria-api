@@ -25,7 +25,8 @@ from app.modules.emission.application.dictation import (
     build_draft,
 )
 from app.modules.emission.infrastructure import gemini
-from app.modules.emission.presentation.router import MAX_AUDIO_BYTES, get_interpreter
+from app.modules.emission.presentation.router import get_interpreter
+from app.shared.presentation.audio import MAX_AUDIO_BYTES
 from tests.test_audit_fixes import API, _create_user, _register, client, db_factory  # noqa: F401
 
 RUC = "20123456786"
@@ -269,3 +270,29 @@ class TestGemini:
         with pytest.raises(DictationFailedError):
             gemini.GeminiInterpreter().interpret(b"voz", "audio/webm", DictationContext())
         assert sent == [] and not gemini.is_configured()
+
+
+def test_something_else_said_while_dictating(client: TestClient, ear: FakeInterpreter) -> None:
+    headers, company_id, _ = _register(client, "dicta", RUC)
+    url = f"{API}/companies/{company_id}/electronic-documents"
+    ear.result = _heard(lines=[], client_name="", intent="other", transcript="Llévame al inicio")
+    res = _send(client, url, headers).json()
+    assert (res["other"], res["lines"], res["transcript"]) == (True, [], "Llévame al inicio")
+    # With products in it, it is a sale, whatever the AI says.
+    ear.result = _heard(intent="other")
+    assert _send(client, url, headers).json()["other"] is False
+    # Correcting, the AI returns the whole form: there the intent decides.
+    current = {"document_type": "boleta", "lines": [{"description": "Jean", "quantity": "2", "unit_price": "90"}]}
+    files = {"audio": ("a", b"voz", "audio/webm")}
+    assert client.post(f"{url}/dictation", headers=headers, files=files, data={"current": json.dumps(current)}).json()["other"] is True
+
+
+def test_a_sale_can_be_written_too(client: TestClient, ear: FakeInterpreter) -> None:
+    headers, company_id, _ = _register(client, "dicta", RUC)
+    url = f"{API}/companies/{company_id}/electronic-documents/dictation"
+    ear.result = _heard(client_doc_number="123")
+    res = client.post(url, headers=headers, data={"text": "dos jeans a 90"})
+    assert res.status_code == 200 and res.json()["lines"][0]["description"] == "Jean"
+    assert ear.context.text == "dos jeans a 90" and "dos jeans a 90" in gemini.instructions(ear.context)
+    assert ear.listens == 0  # there is nothing to listen to again
+    assert client.post(url, headers=headers, data={"text": " "}).status_code in (400, 422)

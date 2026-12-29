@@ -28,6 +28,8 @@ SERIES: dict[tuple[Environment, DocumentType, bool], str] = {
     (Environment.PRODUCTION, DocumentType.BOLETA, True): "BC01",
     (Environment.PRODUCTION, DocumentType.FACTURA, True): "FC01",
 }
+#: SUNAT's «already registered»: that number is taken, by this comprobante or by a lost one.
+ALREADY_REGISTERED = "1033"
 CREDIT_NOTE_CODE = "07"
 CANCEL_REASON = {
     CancelReason.CANCELLED: "Anulación de la operación", CancelReason.RETURNED: "Devolución total",
