@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 import logging
 from contextlib import asynccontextmanager
@@ -16,7 +17,9 @@ from app.shared.domain.errors import (
     ValidationError, UnauthorizedError, ForbiddenError, TooManyAttemptsError
 )
 from app.shared.presentation.schemas import ErrorResponse
-from app.shared.infrastructure.database.database import engine
+from app.shared.infrastructure.database.database import SessionLocal, engine
+from app.modules.emission.infrastructure import vault
+from app.modules.emission.infrastructure.retry import keep_sending
 
 logger = logging.getLogger(__name__)
 
@@ -72,9 +75,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             _recover_stale_runs()
         except SQLAlchemyError:
             logger.exception("Could not recover stale forecast runs at startup.")
+    # Only the published server issues for real, so only it has something to send again.
+    sender = asyncio.create_task(keep_sending(SessionLocal)) if settings.is_production and vault.is_configured() else None
     yield
-    
+
     # Shutdown
+    if sender:
+        sender.cancel()
     engine.dispose()
 
 def create_app() -> FastAPI:

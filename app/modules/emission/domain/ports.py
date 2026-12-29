@@ -1,7 +1,8 @@
 """Emission module domain — ports."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Protocol
 from uuid import UUID
 
@@ -17,6 +18,45 @@ class SunatAnswer:
     cdr: bytes | None = None
 
 
+@dataclass(frozen=True)
+class Credentials:
+    """What it takes to issue for real. `repr` never shows a secret: it could end up in a log."""
+
+    company_id: UUID
+    sol_user: str
+    sol_password: str = field(repr=False)
+    key_pem: str = field(repr=False)
+    certificate_pem: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Activation:
+    """The part of the credentials that can be shown."""
+
+    certificate_name: str
+    certificate_expires_at: datetime
+    sol_user_hint: str
+    live: bool
+
+    @property
+    def expired(self) -> bool:
+        return self.certificate_expires_at <= datetime.now(timezone.utc)
+
+
+class CredentialRepository(Protocol):
+    def activation(self, company_id: UUID) -> Activation | None: ...
+    def credentials(self, company_id: UUID) -> Credentials | None:
+        """Deciphered. None when there are none or they cannot be read with the server's key."""
+        ...
+
+    def save(self, credentials: Credentials, name: str, expires_at: datetime) -> None:
+        """Always leaves real issuing off."""
+        ...
+
+    def set_live(self, company_id: UUID, live: bool) -> None: ...
+    def delete(self, company_id: UUID) -> None: ...
+
+
 class DocumentRepository(Protocol):
     def lock_issuer(self, company_id: UUID) -> Issuer:
         """Reads the company and holds its row, so two emissions never take the same number."""
@@ -30,6 +70,7 @@ class DocumentRepository(Protocol):
         ...
 
     def latest(self, company_id: UUID, limit: int) -> list[ElectronicDocument]: ...
+    def issued_between(self, company_id: UUID, start: datetime, end: datetime) -> list[ElectronicDocument]: ...
     def next_correlativo(self, company_id: UUID, environment: Environment, series: str) -> int: ...
     def add(self, document: ElectronicDocument) -> None: ...
     def save_answer(self, document: ElectronicDocument) -> None: ...

@@ -7,24 +7,33 @@ turn one sale into two comprobantes.
 from __future__ import annotations
 
 import secrets
+from dataclasses import replace
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from app.modules.emission.application.dtos import ElectronicDocumentDTO, EmissionSetupDTO
-from app.modules.emission.domain.entities import SERIES, ElectronicDocument, EmissionLine, Issuer, totals
-from app.modules.emission.domain.enums import EmissionStatus, Environment
-from app.modules.emission.domain.ports import DocumentRepository, SunatGateway
+from app.modules.emission.domain.entities import SERIES, Correction, ElectronicDocument, EmissionLine, Issuer, totals
+from app.modules.emission.domain.enums import CancelReason, EmissionStatus, Environment
+from app.modules.emission.domain.ports import Activation, DocumentRepository, SunatGateway
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.modules.invoicing.domain.exceptions import InvalidInvoiceError
 from app.modules.invoicing.domain.services import is_valid_ruc, validate_client
-from app.shared.domain.errors import NotFoundError
-
-ENVIRONMENT = Environment.BETA
-
+from app.shared.domain.errors import ConflictError, NotFoundError
 
 def issuer_problem(issuer: Issuer) -> str | None:
     if not is_valid_ruc(issuer.ruc):
         return "El RUC con el que se creó esta cuenta no es válido, por eso no puede emitir. Crea la cuenta con el RUC correcto."
+    return None
+
+
+def current_environment(activation: Activation | None) -> Environment:
+    return Environment.PRODUCTION if activation and activation.live else Environment.BETA
+
+
+def activation_problem(activation: Activation | None) -> str | None:
+    # Never falls back to test mode by itself: she would hand over comprobantes without value.
+    if activation and activation.live and activation.expired:
+        return "El certificado digital venció. Carga uno nuevo en Activar emisión real."
     return None
 
 
@@ -34,10 +43,11 @@ class GetSetup:
         self._dictation = dictation
         self._client_lookup = client_lookup
 
-    def execute(self, company_id: UUID) -> EmissionSetupDTO:
+    def execute(self, company_id: UUID, activation: Activation | None = None) -> EmissionSetupDTO:
         issuer = self._documents.issuer(company_id)
         return EmissionSetupDTO(
-            environment=ENVIRONMENT, issuer_name=issuer.name, issuer_ruc=issuer.ruc, problem=issuer_problem(issuer),
+            environment=current_environment(activation), issuer_name=issuer.name, issuer_ruc=issuer.ruc,
+            problem=issuer_problem(issuer) or activation_problem(activation),
             dictation=self._dictation, client_lookup=self._client_lookup,
         )
 
@@ -74,6 +84,13 @@ class GetSharedDocument:
         return document
 
 
+class ModeChangedError(ConflictError):
+    """The screen said test and the account is live, or the other way round."""
+
+
+MODE_CHANGED = "bria cambió entre modo prueba y emisión real. Actualiza la página y revisa antes de emitir."
+
+
 def _deliver(document: ElectronicDocument, documents: DocumentRepository, sunat: SunatGateway) -> ElectronicDocumentDTO:
     answer = sunat.send(document)
     document.status, document.sunat_code, document.sunat_message = answer.status, answer.code, answer.message
@@ -84,15 +101,17 @@ def _deliver(document: ElectronicDocument, documents: DocumentRepository, sunat:
 
 
 class IssueDocument:
-    def __init__(self, documents: DocumentRepository, sunat: SunatGateway) -> None:
+    def __init__(self, documents: DocumentRepository, sunat: SunatGateway, activation: Activation | None = None) -> None:
         self._documents = documents
         self._sunat = sunat
+        self._activation = activation
 
     def execute(
         self,
         company_id: UUID,
         *,
         request_id: UUID,
+        expected: Environment = Environment.BETA,
         document_type: DocumentType,
         client_doc_type: ClientDocType,
         client_doc_number: str,
@@ -106,7 +125,10 @@ class IssueDocument:
         if repeated is not None:
             return ElectronicDocumentDTO.from_entity(repeated)
 
-        problem = issuer_problem(issuer)
+        environment = current_environment(self._activation)
+        if expected != environment:
+            raise ModeChangedError(message=MODE_CHANGED)
+        problem = issuer_problem(issuer) or activation_problem(self._activation)
         if problem:
             raise InvalidInvoiceError(message=problem)
         if any(line.total <= 0 for line in lines):
@@ -114,11 +136,11 @@ class IssueDocument:
         subtotal, igv, total = totals(lines)
         validate_client(document_type, client_doc_type, client_doc_number, client_name, total)
 
-        series = SERIES[(ENVIRONMENT, document_type)]
+        series = SERIES[(environment, document_type, False)]
         document = ElectronicDocument(
-            id=uuid4(), company_id=company_id, request_id=request_id, environment=ENVIRONMENT,
+            id=uuid4(), company_id=company_id, request_id=request_id, environment=environment,
             document_type=document_type, series=series,
-            correlativo=self._documents.next_correlativo(company_id, ENVIRONMENT, series),
+            correlativo=self._documents.next_correlativo(company_id, environment, series),
             issuer=issuer, client_doc_type=client_doc_type, client_doc_number=client_doc_number,
             client_name=client_name, client_address=client_address, lines=lines,
             subtotal=subtotal, igv=igv, total=total, issued_at=datetime.now(timezone.utc),
@@ -141,3 +163,40 @@ class ResendDocument:
         if document.status != EmissionStatus.PENDIENTE:
             return ElectronicDocumentDTO.from_entity(document)
         return _deliver(document, self._documents, self._sunat)
+
+
+class CancelDocument:
+    """Undoes a whole comprobante with a credit note, the way that works once it was handed over.
+
+    The note goes where the comprobante went and repeats its amounts, as SUNAT demands: one note,
+    one comprobante, never for more than it.
+    """
+
+    def __init__(self, documents: DocumentRepository, sunat: SunatGateway) -> None:
+        self._documents = documents
+        self._sunat = sunat
+
+    def execute(self, company_id: UUID, document_id: UUID, *, request_id: UUID, reason: CancelReason) -> ElectronicDocumentDTO:
+        self._documents.lock_issuer(company_id)
+        repeated = self._documents.by_request(company_id, request_id)
+        if repeated is not None:
+            return ElectronicDocumentDTO.from_entity(repeated)
+        original = GetDocument(self._documents).execute(company_id, document_id)
+        if original.corrects:
+            raise InvalidInvoiceError(message="Una nota de crédito no se puede anular desde bria.")
+        if original.status != EmissionStatus.ACEPTADO:
+            raise InvalidInvoiceError(message="Solo se anula un comprobante que SUNAT ya aceptó.")
+        if original.cancelled_by:
+            raise InvalidInvoiceError(message=f"Ya se anuló con la nota de crédito {original.cancelled_by}.")
+        series = SERIES[(original.environment, original.document_type, True)]
+        note = replace(
+            original, id=uuid4(), request_id=request_id, series=series,
+            correlativo=self._documents.next_correlativo(company_id, original.environment, series),
+            issued_at=datetime.now(timezone.utc), share_token=secrets.token_urlsafe(24),
+            status=EmissionStatus.PENDIENTE, sunat_code="", sunat_message="Todavía no se envía a SUNAT.",
+            xml=b"", xml_hash="", cdr=None, corrects=Correction(original.id, original.number, reason),
+        )
+        note.xml, note.xml_hash = self._sunat.sign(note)
+        self._documents.add(note)
+        self._documents.commit()
+        return _deliver(note, self._documents, self._sunat)

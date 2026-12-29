@@ -1,6 +1,8 @@
 """Emission module — SQLAlchemy repository."""
 from __future__ import annotations
 
+from collections.abc import Sequence
+from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -8,10 +10,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.modules.companies.infrastructure.persistence.models import CompanyModel
-from app.modules.emission.domain.entities import ElectronicDocument, EmissionLine, Issuer
-from app.modules.emission.domain.enums import EmissionStatus, Environment
+from app.modules.emission.domain.entities import Correction, ElectronicDocument, EmissionLine, Issuer
+from app.modules.emission.domain.enums import CancelReason, EmissionStatus, Environment
 from app.modules.emission.infrastructure.persistence.models import ElectronicDocumentModel as Model
+from app.modules.emission.infrastructure.persistence.models import EmissionCredentialsModel
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
+from app.modules.emission.domain.ports import Activation, Credentials
+from app.modules.emission.infrastructure import vault
 from app.shared.domain.errors import NotFoundError
 
 
@@ -28,12 +33,28 @@ def _to_entity(m: Model) -> ElectronicDocument:
         subtotal=m.subtotal, igv=m.igv, total=m.total, issued_at=m.issued_at,
         share_token=m.share_token, status=EmissionStatus(m.status),
         sunat_code=m.sunat_code, sunat_message=m.sunat_message, xml=m.xml, xml_hash=m.xml_hash, cdr=m.cdr,
+        corrects=Correction(m.corrects_id, m.corrects_number or "", CancelReason(m.corrects_reason or "01"))
+        if m.corrects_id else None,
     )
 
 
 class SqlDocumentRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def _entities(self, models: Sequence[Model]) -> list[ElectronicDocument]:
+        """With the credit note that undid each one, if any. A rejected note undoes nothing."""
+        found = [_to_entity(m) for m in models]
+        notes = self._session.execute(select(Model).where(
+            Model.corrects_id.in_([d.id for d in found]), Model.status != EmissionStatus.RECHAZADO.value
+        )).scalars()
+        by_document = {n.corrects_id: f"{n.series}-{n.correlativo}" for n in notes}
+        for document in found:
+            document.cancelled_by = by_document.get(document.id, "")
+        return found
+
+    def _one(self, model: Model | None) -> ElectronicDocument | None:
+        return self._entities([model])[0] if model else None
 
     def _issuer(self, company_id: UUID, *, lock: bool) -> Issuer:
         query = select(CompanyModel).where(CompanyModel.id == company_id)
@@ -51,23 +72,30 @@ class SqlDocumentRepository:
     def get(self, company_id: UUID, document_id: UUID, *, lock: bool = False) -> ElectronicDocument | None:
         query = select(Model).where(Model.id == document_id, Model.company_id == company_id)
         model = self._session.execute(query.with_for_update() if lock else query).scalar_one_or_none()
-        return _to_entity(model) if model else None
+        return self._one(model)
 
     def by_request(self, company_id: UUID, request_id: UUID) -> ElectronicDocument | None:
         model = self._session.execute(
             select(Model).where(Model.company_id == company_id, Model.request_id == request_id)
         ).scalar_one_or_none()
-        return _to_entity(model) if model else None
+        return self._one(model)
 
     def by_share_token(self, token: str) -> ElectronicDocument | None:
         model = self._session.execute(select(Model).where(Model.share_token == token)).scalar_one_or_none()
-        return _to_entity(model) if model else None
+        return self._one(model)
 
     def latest(self, company_id: UUID, limit: int) -> list[ElectronicDocument]:
         rows = self._session.execute(
             select(Model).where(Model.company_id == company_id).order_by(Model.issued_at.desc()).limit(limit)
         ).scalars()
-        return [_to_entity(m) for m in rows]
+        return self._entities(list(rows))
+
+    def issued_between(self, company_id: UUID, start: datetime, end: datetime) -> list[ElectronicDocument]:
+        rows = self._session.execute(
+            select(Model).where(Model.company_id == company_id, Model.issued_at >= start, Model.issued_at < end)
+            .order_by(Model.issued_at)
+        ).scalars()
+        return self._entities(list(rows))
 
     def next_correlativo(self, company_id: UUID, environment: Environment, series: str) -> int:
         last = self._session.execute(
@@ -91,6 +119,9 @@ class SqlDocumentRepository:
             subtotal=d.subtotal, igv=d.igv, total=d.total, issued_at=d.issued_at,
             share_token=d.share_token, status=d.status.value,
             sunat_code=d.sunat_code, sunat_message=d.sunat_message, xml=d.xml, xml_hash=d.xml_hash, cdr=d.cdr,
+            corrects_id=d.corrects.document_id if d.corrects else None,
+            corrects_number=d.corrects.number if d.corrects else None,
+            corrects_reason=d.corrects.reason.value if d.corrects else None,
         ))
         self._session.flush()
 
@@ -103,3 +134,51 @@ class SqlDocumentRepository:
 
     def commit(self) -> None:
         self._session.commit()
+
+
+class SqlCredentialRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def _model(self, company_id: UUID) -> EmissionCredentialsModel | None:
+        return self._session.execute(
+            select(EmissionCredentialsModel).where(EmissionCredentialsModel.company_id == company_id)
+        ).scalar_one_or_none()
+
+    def activation(self, company_id: UUID) -> Activation | None:
+        m = self._model(company_id)
+        return Activation(m.certificate_name, m.certificate_expires_at, m.sol_user_hint, m.live) if m else None
+
+    def credentials(self, company_id: UUID) -> Credentials | None:
+        m = self._model(company_id)
+        values = vault.unseal(m.sealed) if m else None
+        # The company goes inside too: a row copied to another company does not work there.
+        if values is None or values.pop("company_id", "") != str(company_id):
+            return None
+        return Credentials(company_id=company_id, **values)
+
+    def save(self, credentials: Credentials, name: str, expires_at: datetime) -> None:
+        m = self._model(credentials.company_id)
+        if m is None:
+            m = EmissionCredentialsModel(company_id=credentials.company_id)
+            self._session.add(m)
+        m.sealed = vault.seal({
+            "company_id": str(credentials.company_id), "sol_user": credentials.sol_user,
+            "sol_password": credentials.sol_password, "key_pem": credentials.key_pem,
+            "certificate_pem": credentials.certificate_pem,
+        })
+        m.certificate_name, m.certificate_expires_at, m.live = name, expires_at, False
+        m.sol_user_hint = f"{credentials.sol_user[:2]}…{credentials.sol_user[-2:]}"
+        self._session.flush()
+
+    def set_live(self, company_id: UUID, live: bool) -> None:
+        m = self._model(company_id)
+        if m is not None:
+            m.live = live
+            self._session.flush()
+
+    def delete(self, company_id: UUID) -> None:
+        m = self._model(company_id)
+        if m is not None:
+            self._session.delete(m)
+            self._session.flush()
