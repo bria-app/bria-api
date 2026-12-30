@@ -1,14 +1,20 @@
 """Auth module — HTTP router wired to authentication use cases.
 
-Implemented in Bloque 2A: register, login, refresh-token, me (GET), me/password.
-The remaining endpoints (logout, me PATCH, forgot/reset password, email verification)
-stay as explicit placeholders for a later iteration.
+Register, login, refresh-token, me (GET), me/password, and one-time codes by email (sign in without
+a password, or choose a new one). Logout, me PATCH and email verification stay as placeholders.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 
 from app.modules.auth.application.attempts import AttemptLimiter
+from app.modules.auth.application.codes import (
+    CheckPasswordCode,
+    LoginWithCode,
+    RequestCode,
+    ResetPassword,
+    SendLimiter,
+)
 from app.modules.auth.application.dtos import TokenDTO
 from app.modules.auth.application.use_cases.authentication import (
     ChangePassword,
@@ -17,21 +23,32 @@ from app.modules.auth.application.use_cases.authentication import (
     RefreshToken,
     RegisterAccount,
 )
+from app.modules.auth.infrastructure import emails
+from app.modules.auth.infrastructure.persistence.repositories import SqlCodeStore
 from app.modules.auth.presentation.dependencies import (
     get_client_ip,
+    get_code_sends,
+    get_code_store,
     get_company_repository,
     get_password_attempts,
     get_user_repository,
 )
 from app.modules.auth.presentation.schemas import (
+    AuthOptionsResponse,
     ChangePasswordRequest,
+    CodeCheckRequest,
+    CodeRequest,
     LoginRequest,
     RefreshTokenRequest,
     RegisterRequest,
+    ResetPasswordRequest,
+    ResetTokenResponse,
 )
 from app.modules.companies.application.dtos import UserDTO
 from app.modules.companies.domain.credentials import ensure_new_password, normalize_email
 from app.modules.companies.domain.repositories import CompanyRepository, UserRepository
+from app.shared.domain.errors import ValidationError
+from app.shared.infrastructure.email import brevo
 from app.shared.presentation.deps import AuthenticatedUser, get_current_user
 from app.shared.presentation.schemas import MessageResponse, PlaceholderResponse
 
@@ -100,6 +117,70 @@ def update_password(
     return MessageResponse(message="Password updated successfully")
 
 
+# --- One-time codes by email ---------------------------------------------------
+WRONG_CODE = "un código incorrecto"
+
+
+@router.get("/options", response_model=AuthOptionsResponse)
+def options() -> AuthOptionsResponse:
+    """What the sign-in screen may offer."""
+    return AuthOptionsResponse(email_codes=brevo.is_configured())
+
+
+@router.post("/codes", response_model=MessageResponse, status_code=202)
+def request_code(
+    request: CodeRequest,
+    background: BackgroundTasks,
+    users: UserRepository = Depends(get_user_repository),
+    codes: SqlCodeStore = Depends(get_code_store),
+    sends: SendLimiter = Depends(get_code_sends),
+    ip: str = Depends(get_client_ip),
+) -> MessageResponse:
+    if not brevo.is_configured():
+        raise ValidationError(message="Los códigos por correo todavía no están activados.")
+    sends.take(normalize_email(request.email), ip)
+    email = RequestCode(users, codes).execute(email=request.email, purpose=request.purpose)
+    if email is not None:  # after the answer: the time it takes must not reveal the account
+        background.add_task(emails.send_code, email)
+    return MessageResponse(message="Si ese correo tiene una cuenta, el código ya está en camino.")
+
+
+@router.post("/codes/login", response_model=TokenDTO)
+def login_with_code(
+    request: CodeCheckRequest,
+    users: UserRepository = Depends(get_user_repository),
+    codes: SqlCodeStore = Depends(get_code_store),
+    attempts: AttemptLimiter = Depends(get_password_attempts),
+    ip: str = Depends(get_client_ip),
+) -> TokenDTO:
+    with attempts.attempt(f"code:{normalize_email(request.email)}", ip, WRONG_CODE):
+        return LoginWithCode(users, codes).execute(email=request.email, code=request.code)
+
+
+@router.post("/codes/password", response_model=ResetTokenResponse)
+def check_password_code(
+    request: CodeCheckRequest,
+    users: UserRepository = Depends(get_user_repository),
+    codes: SqlCodeStore = Depends(get_code_store),
+    attempts: AttemptLimiter = Depends(get_password_attempts),
+    ip: str = Depends(get_client_ip),
+) -> ResetTokenResponse:
+    with attempts.attempt(f"code:{normalize_email(request.email)}", ip, WRONG_CODE):
+        return ResetTokenResponse(reset_token=CheckPasswordCode(users, codes).execute(email=request.email, code=request.code))
+
+
+@router.post("/reset-password", response_model=TokenDTO)
+def reset_password(
+    request: ResetPasswordRequest,
+    background: BackgroundTasks,
+    users: UserRepository = Depends(get_user_repository),
+) -> TokenDTO:
+    user, tokens = ResetPassword(users).execute(reset_token=request.reset_token, new_password=request.new_password)
+    if user.email is not None:
+        background.add_task(emails.send_password_changed, user.email.value, user.full_name)
+    return tokens
+
+
 # --- Not implemented yet (explicit placeholders) -----------------------------
 @router.post("/logout", response_model=MessageResponse)
 def logout() -> MessageResponse:
@@ -111,18 +192,6 @@ def logout() -> MessageResponse:
 def update_me() -> PlaceholderResponse:
     # TODO: update own profile (full_name, etc.).
     return PlaceholderResponse(message="Endpoint scaffold ready", module="auth", action="update_me")
-
-
-@router.post("/forgot-password", response_model=PlaceholderResponse)
-def forgot_password() -> PlaceholderResponse:
-    # TODO: requires EmailPort + reset-token store.
-    return PlaceholderResponse(message="Endpoint scaffold ready", module="auth", action="forgot_password")
-
-
-@router.post("/reset-password", response_model=PlaceholderResponse)
-def reset_password() -> PlaceholderResponse:
-    # TODO: requires reset-token validation.
-    return PlaceholderResponse(message="Endpoint scaffold ready", module="auth", action="reset_password")
 
 
 @router.post("/verify-email", response_model=PlaceholderResponse)
