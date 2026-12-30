@@ -20,15 +20,12 @@ from app.modules.forecasting.domain.repositories import (
     ForecastRunRepository,
 )
 from app.modules.inventory.domain.repositories import InventoryMovementRepository
-from app.modules.inventory.domain.services import compute_stock_on_hand
 from app.modules.kpis.application.dtos import KpiDTO
 from app.modules.kpis.domain.entities import Kpi
 from app.modules.kpis.domain.repositories import KpiRepository
 from app.modules.kpis.domain.services import ProductKpiInputs, compute_all
 from app.modules.products.domain.repositories import ProductRepository
 from app.shared.domain.errors import ValidationError
-
-_MOVE_PAGE = 200
 
 
 class ComputeCompanyKpis:
@@ -47,17 +44,6 @@ class ComputeCompanyKpis:
         self._movements = movements
         self._kpis = kpis
 
-    def _current_stock(self, product_id: UUID) -> int:
-        collected = []
-        offset = 0
-        while True:
-            page = self._movements.list_by_product(product_id, offset, _MOVE_PAGE)
-            collected.extend(page)
-            if len(page) < _MOVE_PAGE:
-                break
-            offset += _MOVE_PAGE
-        return compute_stock_on_hand(collected)
-
     def execute(self, company_id: UUID) -> list[KpiDTO]:
         # Each product uses the freshest successful run that forecast it (runs may cover
         # one product, a supplier, a category…), with its own period length.
@@ -69,13 +55,14 @@ class ComputeCompanyKpis:
         computed_at = datetime.now(timezone.utc)
 
         to_add: list[Kpi] = []
+        stock = self._movements.stock_by_product(company_id)
         for product in self._products.list_active(company_id):
             if product.id is None or product.id not in latest:
                 continue
             run, result = latest[product.id]
             run_id = run.id
             inputs = ProductKpiInputs(
-                current_stock=self._current_stock(product.id),
+                current_stock=stock.get(product.id, 0),
                 daily_demand=to_daily_demand(result.points, run.frequency),
                 lead_time_days=product.lead_time_days,
                 safety_stock=product.safety_stock,

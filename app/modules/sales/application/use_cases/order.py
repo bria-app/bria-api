@@ -106,6 +106,7 @@ class CreateSalesOrder:
     ) -> SalesOrderDTO:
         if not items:
             raise InvalidSalesOrderError(message="Agrega al menos un producto a la venta")
+        self._stock.lock(company_id)
 
         product_ids = [UUID(str(it["product_id"])) for it in items]
         products = self._catalog.get_many(company_id, list(set(product_ids)))
@@ -214,6 +215,7 @@ class VoidSalesOrder:
     def execute(
         self, company_id: UUID, order_id: UUID, *, voided_by: str, reason: str = ""
     ) -> SalesOrderDTO:
+        self._stock.lock(company_id)  # pressed twice, the units come back once
         order = self._orders.get(company_id, order_id)
         if order is None:
             raise _order_not_found(order_id)

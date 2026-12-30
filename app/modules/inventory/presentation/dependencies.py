@@ -1,9 +1,14 @@
 """Inventory module — presentation DI providers and enum parsers."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from decimal import Decimal
+from uuid import UUID
+
 from fastapi import Depends
 from sqlalchemy.orm import Session
 
+from app.modules.inventory.application.use_cases.arrival import NewProduct
 from app.modules.inventory.domain.enums import MovementType, ReplenishmentStatus
 from app.modules.inventory.infrastructure.adapters.costing import (
     SqlInboundCosting,
@@ -16,6 +21,8 @@ from app.modules.inventory.infrastructure.persistence.repositories import (
     SqlStockoutEventRepository,
     SqlStockSnapshotRepository,
 )
+from app.modules.products.application.use_cases.product import CreateProduct
+from app.modules.products.infrastructure.adapters.stock import SqlProductCodeGenerator
 from app.modules.products.infrastructure.persistence.repositories import (
     SqlProductRepository,
 )
@@ -25,6 +32,19 @@ from app.shared.infrastructure.database import get_db
 
 def get_product_repository(db: Session = Depends(get_db, scope="function")) -> SqlProductRepository:
     return SqlProductRepository(db)
+
+
+def get_product_creator(db: Session = Depends(get_db, scope="function")) -> Callable[[UUID, NewProduct], UUID]:
+    use_case = CreateProduct(SqlProductRepository(db), SqlProductCodeGenerator(db))
+
+    def create(company_id: UUID, new: NewProduct) -> UUID:
+        saved = use_case.execute(
+            company_id, sku=None, name=new.name, unit_cost=Decimal("0"), unit_price=new.price, barcode=new.barcode
+        )
+        assert saved.id is not None
+        return saved.id
+
+    return create
 
 
 def get_movement_repository(

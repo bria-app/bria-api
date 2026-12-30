@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.modules.companies.infrastructure.persistence.models import CompanyModel
 from app.modules.inventory.infrastructure.persistence.models import InventoryMovementModel
 from app.modules.inventory.infrastructure.persistence.queries import stock_on_hand
 
@@ -15,6 +16,9 @@ from app.modules.inventory.infrastructure.persistence.queries import stock_on_ha
 class SqlStockLedger:
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def lock(self, company_id: UUID) -> None:
+        self._session.execute(select(CompanyModel.id).where(CompanyModel.id == company_id).with_for_update())
 
     def on_hand(self, company_id: UUID, product_id: UUID) -> int:
         return stock_on_hand(self._session, company_id, product_id)

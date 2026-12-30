@@ -17,6 +17,7 @@ class EmissionLineDTO(BaseModel):
     quantity: Decimal
     unit_price: Decimal
     total: Decimal
+    product_id: UUID | None = None
 
 
 class ElectronicDocumentDTO(BaseModel):
@@ -50,7 +51,7 @@ class ElectronicDocumentDTO(BaseModel):
             client_doc_type=d.client_doc_type, client_doc_number=d.client_doc_number,
             client_name=d.client_name, client_address=d.client_address,
             lines=[
-                EmissionLineDTO(description=x.description, quantity=x.quantity, unit_price=x.unit_price, total=x.total)
+                EmissionLineDTO(description=x.description, quantity=x.quantity, unit_price=x.unit_price, total=x.total, product_id=x.product_id)
                 for x in d.lines
             ],
             subtotal=d.subtotal, igv=d.igv, total=d.total, issued_at=d.issued_at, status=d.status,

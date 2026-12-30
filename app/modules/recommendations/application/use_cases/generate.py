@@ -19,7 +19,6 @@ from app.modules.forecasting.domain.repositories import (
     ForecastRunRepository,
 )
 from app.modules.inventory.domain.repositories import InventoryMovementRepository
-from app.modules.inventory.domain.services import compute_stock_on_hand
 from app.modules.recommendations.application.dtos import RecommendationDTO
 from app.modules.recommendations.domain.entities import Recommendation
 from app.modules.recommendations.domain.repositories import RecommendationRepository
@@ -30,8 +29,6 @@ from app.modules.recommendations.domain.services import (
 from app.modules.products.domain.repositories import ProductRepository
 from app.shared.domain.errors import ValidationError
 from app.shared.domain.value_objects import Quantity
-
-_MOVE_PAGE = 200
 
 
 class GenerateRecommendations:
@@ -50,17 +47,6 @@ class GenerateRecommendations:
         self._movements = movements
         self._recommendations = recommendations
 
-    def _current_stock(self, product_id: UUID) -> int:
-        collected = []
-        offset = 0
-        while True:
-            page = self._movements.list_by_product(product_id, offset, _MOVE_PAGE)
-            collected.extend(page)
-            if len(page) < _MOVE_PAGE:
-                break
-            offset += _MOVE_PAGE
-        return compute_stock_on_hand(collected)
-
     def execute(self, company_id: UUID) -> list[RecommendationDTO]:
         # Freshest successful forecast per product (single-product and scoped runs).
         latest = latest_results_by_product(self._runs, self._results, company_id)
@@ -71,13 +57,14 @@ class GenerateRecommendations:
         pending = {r.product_id: r for r in self._recommendations.list_pending(company_id)}
 
         created: list[RecommendationDTO] = []
+        stock = self._movements.stock_by_product(company_id)
         for product in self._products.list_active(company_id):
             if product.id is None or product.id not in latest:
                 continue
             run, result = latest[product.id]
             suggestion = suggest_reorder(
                 ReorderInputs(
-                    current_stock=self._current_stock(product.id),
+                    current_stock=stock.get(product.id, 0),
                     daily_demand=to_daily_demand(result.points, run.frequency),
                     lead_time_days=product.lead_time_days,
                     safety_stock=product.safety_stock,

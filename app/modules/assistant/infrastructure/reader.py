@@ -18,7 +18,6 @@ from app.modules.assistant.application.answers import (
     Sold,
     Waiting,
     amount,
-    words,
 )
 from app.modules.custom_fields.infrastructure.persistence.models import CustomFieldDefinitionModel
 from app.modules.emission.domain.enums import EmissionStatus, Environment
@@ -31,6 +30,7 @@ from app.modules.recommendations.domain.enums import RecommendationStatus
 from app.modules.recommendations.infrastructure.persistence.models import RecommendationModel
 from app.modules.sales.domain.enums import OrderStatus
 from app.modules.sales.infrastructure.persistence.models import SaleModel, SalesOrderModel
+from app.shared.domain.text_search import words
 
 ZERO = Decimal("0")
 MAX_PURCHASES = 3000
@@ -66,6 +66,7 @@ class SqlShopReader:
                 self._found[p.id] = ProductStock(
                     p.name, 0, p.unit_price, p.safety_stock, description=p.description.strip(), details=details,
                     text=" ".join((p.name, p.description, p.sku, p.barcode or "", *(f"{k} {v}" for k, v in details))),
+                    id=p.id,
                 )
         return self._found
 
@@ -114,6 +115,8 @@ class SqlShopReader:
         return and_(
             SaleModel.company_id == company_id, SaleModel.sale_date >= start, SaleModel.sale_date <= end,
             or_(SalesOrderModel.id.is_(None), SalesOrderModel.status != OrderStatus.VOIDED.value),
+            # What «Emitir» sold from the inventory is counted with its comprobante, not twice.
+            or_(SaleModel.order_id.is_(None), SaleModel.order_id.not_in(select(Doc.id).where(Doc.company_id == company_id))),
         )
 
     def sold(self, company_id: UUID, start: date, end: date) -> Sold:

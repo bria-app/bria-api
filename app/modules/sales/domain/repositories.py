@@ -65,6 +65,10 @@ class ProductCatalog(Protocol):
 class StockLedger(Protocol):
     """Inventory movements: the source of stock on hand."""
 
+    def lock(self, company_id: UUID) -> None:
+        """One sale at a time per shop until it ends: two tills cannot sell the same last unit."""
+        ...
+
     def on_hand(self, company_id: UUID, product_id: UUID) -> int: ...
     def record(
         self,

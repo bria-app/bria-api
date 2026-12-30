@@ -31,6 +31,7 @@ from app.modules.products.domain.exceptions import ProductNotFoundError
 from app.modules.products.infrastructure.persistence.mappers import product_to_entity
 from app.modules.products.infrastructure.persistence.models import CategoryModel, ProductModel
 from app.modules.purchases.infrastructure.persistence.models import PurchaseModel
+from app.modules.sales.infrastructure.persistence.filters import not_voided
 from app.modules.sales.infrastructure.persistence.models import (
     LostSaleModel,
     SaleModel,
@@ -113,7 +114,7 @@ class SqlProductTimelineQuery:
                     unit_price=sale.unit_price,
                     total=sale.total_amount,
                     unit_cost=sale.unit_cost,
-                    order_id=sale.order_id,
+                    order_id=sale.order_id if order_number is not None else None,  # an «Emitir» sale has no ticket
                     order_number=order_number,
                     batch_id=sale.batch_id,
                     seller_name=sale.seller_name or None,
@@ -246,6 +247,7 @@ class SqlProductTimelineQuery:
                 SaleModel.company_id == company_id,
                 SaleModel.product_id == product_id,
                 SaleModel.sale_date >= window_start,
+                not_voided(company_id),
             )
         ).all()
         units = {30: 0, 90: 0, 365: 0}
@@ -278,7 +280,7 @@ class SqlProductTimelineQuery:
             cursor = (cursor + timedelta(days=32)).replace(day=1)
         last_sale_at = s.execute(
             select(func.max(SaleModel.sale_date)).where(
-                SaleModel.company_id == company_id, SaleModel.product_id == product_id
+                SaleModel.company_id == company_id, SaleModel.product_id == product_id, not_voided(company_id)
             )
         ).scalar_one()
 

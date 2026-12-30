@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 from app.modules.emission.application.dtos import ElectronicDocumentDTO, EmissionSetupDTO
 from app.modules.emission.domain.entities import SERIES, Correction, ElectronicDocument, EmissionLine, Issuer, totals
 from app.modules.emission.domain.enums import CancelReason, EmissionStatus, Environment
-from app.modules.emission.domain.ports import Activation, DocumentRepository, SunatGateway
+from app.modules.emission.domain.ports import Activation, DocumentRepository, Shop, SunatGateway
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.modules.invoicing.domain.exceptions import InvalidInvoiceError
 from app.modules.invoicing.domain.services import is_valid_ruc, validate_client
@@ -104,18 +104,24 @@ class ModeChangedError(ConflictError):
 MODE_CHANGED = "bria cambió entre modo prueba y emisión real. Actualiza la página y revisa antes de emitir."
 
 
-def _deliver(document: ElectronicDocument, documents: DocumentRepository, sunat: SunatGateway) -> ElectronicDocumentDTO:
+def _deliver(document: ElectronicDocument, documents: DocumentRepository, sunat: SunatGateway, shop: Shop) -> ElectronicDocumentDTO:
     answer = sunat.send(document)
     document.status, document.sunat_code, document.sunat_message = answer.status, answer.code, answer.message
     document.cdr = answer.cdr
     documents.save_answer(document)
+    # A rejected comprobante sold nothing; an accepted note brings the units of its comprobante back.
+    if document.corrects and answer.status == EmissionStatus.ACEPTADO:
+        shop.undo(document.company_id, document.corrects.document_id, f"Nota de crédito {document.number}")
+    elif not document.corrects and answer.status == EmissionStatus.RECHAZADO:
+        shop.undo(document.company_id, document.id, f"SUNAT rechazó {document.number}")
     documents.commit()
     return ElectronicDocumentDTO.from_entity(document)
 
 
 class IssueDocument:
-    def __init__(self, documents: DocumentRepository, sunat: SunatGateway, activation: Activation | None = None) -> None:
+    def __init__(self, documents: DocumentRepository, sunat: SunatGateway, shop: Shop, activation: Activation | None = None) -> None:
         self._documents = documents
+        self._shop = shop
         self._sunat = sunat
         self._activation = activation
 
@@ -149,6 +155,9 @@ class IssueDocument:
             raise InvalidInvoiceError(message=problem)
         if any(line.total <= 0 for line in lines):
             raise InvalidInvoiceError(message="El importe de cada línea debe ser mayor a cero.")
+        for line in lines:
+            if line.product_id and line.quantity != line.quantity.to_integral_value():
+                raise InvalidInvoiceError(message=f"«{line.description}» es de tu inventario: escribe una cantidad entera.")
         subtotal, igv, total = totals(lines)
         validate_client(document_type, client_doc_type, client_doc_number, client_name, total)
 
@@ -165,20 +174,22 @@ class IssueDocument:
         )
         document.xml, document.xml_hash = self._sunat.sign(document)
         self._documents.add(document)
+        self._shop.sell(document)
         self._documents.commit()  # numbered and saved before anything leaves; also frees the lock
-        return _deliver(document, self._documents, self._sunat)
+        return _deliver(document, self._documents, self._sunat, self._shop)
 
 
 class ResendDocument:
-    def __init__(self, documents: DocumentRepository, sunat: SunatGateway) -> None:
+    def __init__(self, documents: DocumentRepository, sunat: SunatGateway, shop: Shop) -> None:
         self._documents = documents
+        self._shop = shop
         self._sunat = sunat
 
     def execute(self, company_id: UUID, document_id: UUID) -> ElectronicDocumentDTO:
         document = GetDocument(self._documents).execute(company_id, document_id, lock=True)
         if document.status != EmissionStatus.PENDIENTE:
             return ElectronicDocumentDTO.from_entity(document)
-        return _deliver(document, self._documents, self._sunat)
+        return _deliver(document, self._documents, self._sunat, self._shop)
 
 
 class CancelDocument:
@@ -188,8 +199,9 @@ class CancelDocument:
     one comprobante, never for more than it.
     """
 
-    def __init__(self, documents: DocumentRepository, sunat: SunatGateway) -> None:
+    def __init__(self, documents: DocumentRepository, sunat: SunatGateway, shop: Shop) -> None:
         self._documents = documents
+        self._shop = shop
         self._sunat = sunat
 
     def execute(self, company_id: UUID, document_id: UUID, *, request_id: UUID, reason: CancelReason) -> ElectronicDocumentDTO:
@@ -218,4 +230,4 @@ class CancelDocument:
         note.xml, note.xml_hash = self._sunat.sign(note)
         self._documents.add(note)
         self._documents.commit()
-        return _deliver(note, self._documents, self._sunat)
+        return _deliver(note, self._documents, self._sunat, self._shop)

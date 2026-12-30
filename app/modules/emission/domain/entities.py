@@ -1,7 +1,7 @@
 """Emission module domain — an electronic comprobante sent to SUNAT.
 
-Its lines are free text on purpose: they are not catalog products, so issuing never reads or
-moves inventory and does not create sales. Prices include IGV (18 %).
+Its lines are free text. One may also say which product of the inventory it is; only those, and only
+when issued for real, become sales and take units out of stock. Prices include IGV (18 %).
 """
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ class EmissionLine:
     description: str
     quantity: Decimal
     unit_price: Decimal  # IGV included
+    product_id: UUID | None = None
 
     @property
     def total(self) -> Decimal:

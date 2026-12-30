@@ -29,7 +29,9 @@ def _to_entity(m: Model) -> ElectronicDocument:
         client_doc_type=ClientDocType(m.client_doc_type), client_doc_number=m.client_doc_number,
         client_name=m.client_name, client_address=m.client_address,
         lines=[
-            EmissionLine(x["description"], Decimal(x["quantity"]), Decimal(x["unit_price"])) for x in m.lines
+            EmissionLine(
+                x["description"], Decimal(x["quantity"]), Decimal(x["unit_price"]), UUID(x["product_id"]) if x.get("product_id") else None
+            ) for x in m.lines
         ],
         subtotal=m.subtotal, igv=m.igv, total=m.total, issued_at=m.issued_at,
         share_token=m.share_token, status=EmissionStatus(m.status),
@@ -147,7 +149,8 @@ class SqlDocumentRepository:
             client_doc_type=d.client_doc_type.value, client_doc_number=d.client_doc_number,
             client_name=d.client_name, client_address=d.client_address,
             lines=[
-                {"description": x.description, "quantity": str(x.quantity), "unit_price": str(x.unit_price)}
+                {"description": x.description, "quantity": str(x.quantity), "unit_price": str(x.unit_price),
+                 **({"product_id": str(x.product_id)} if x.product_id else {})}
                 for x in d.lines
             ],
             subtotal=d.subtotal, igv=d.igv, total=d.total, issued_at=d.issued_at,

@@ -11,12 +11,15 @@ import re
 from collections.abc import Sequence
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal, Protocol
+from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
+from app.modules.emission.application.products import ProductOption, ShopProduct, options_for
 from app.modules.invoicing.domain.enums import DocumentType
 from app.modules.invoicing.domain.services import is_valid_dni, is_valid_ruc
 from app.shared.domain.errors import ConflictError
+from app.shared.domain.text_search import words
 
 CENT = Decimal("0.01")
 MAX_LINES = 50
@@ -35,6 +38,7 @@ class CurrentLine(BaseModel):
     description: str = Field(max_length=250)
     quantity: str = Field(max_length=12)
     unit_price: str = Field(max_length=12)
+    product_id: UUID | None = None
 
 
 class CurrentDraft(BaseModel):
@@ -121,6 +125,9 @@ class DraftLineDTO(BaseModel):
     quantity: str
     unit_price: str  # empty when it has to be typed or chosen
     choice: PriceChoiceDTO | None = None
+    #: The product of the inventory it is, or the ones it can be, to pick with one tap.
+    product: ProductOption | None = None
+    options: list[ProductOption] = []
 
 
 class DictationDTO(BaseModel):
@@ -160,7 +167,28 @@ def share(amount: Decimal, quantity: Decimal) -> list[PartDTO]:
     ]
 
 
-def _lines(heard: HeardLine, doubts: list[str]) -> list[DraftLineDTO]:
+class Products:
+    """Which product of the inventory each line is. Without inventory, none."""
+
+    def __init__(self, catalog: Sequence[ShopProduct], current: CurrentDraft | None) -> None:
+        self._catalog = catalog
+        # What was already settled on the form stays, whatever else is called alike.
+        by_id = {p.id: p for p in catalog}
+        self._settled = {
+            tuple(words(x.description)): by_id[x.product_id]
+            for x in (current.lines if current else []) if x.product_id in by_id
+        }
+
+    def of(self, description: str) -> tuple[ProductOption | None, list[ProductOption]]:
+        settled = self._settled.get(tuple(words(description)))
+        if settled:
+            return settled.option(), []
+        found = options_for(description, self._catalog)
+        return (found[0], []) if len(found) == 1 else (None, found)
+
+
+def _lines(heard: HeardLine, doubts: list[str], products: Products) -> list[DraftLineDTO]:
+    product, options = products.of(heard.description)
     name = heard.description or "un producto"
     if not heard.description:
         doubts.append("Falta decir qué vendiste.")
@@ -171,9 +199,13 @@ def _lines(heard: HeardLine, doubts: list[str]) -> list[DraftLineDTO]:
     amount = heard.amount.quantize(CENT, ROUND_HALF_UP) if heard.amount else None
 
     def line(parts: list[PartDTO]) -> list[DraftLineDTO]:
-        return [DraftLineDTO(description=heard.description, **part.model_dump()) for part in parts]
+        return [DraftLineDTO(description=heard.description, product=product, options=options, **part.model_dump()) for part in parts]
 
-    unpriced = DraftLineDTO(description=heard.description, quantity=_plain(quantity), unit_price="")
+    unpriced = DraftLineDTO(description=heard.description, quantity=_plain(quantity), unit_price="", product=product, options=options)
+    if not amount and product and product.price:
+        return line([PartDTO(quantity=_plain(quantity), unit_price=product.price)])  # hers, from the inventory
+    if not amount and options:
+        return [unpriced]  # picking which one it is brings its price
     if not amount:
         doubts.append(f"No escuché el precio de «{name}».")
         return [unpriced]
@@ -224,7 +256,9 @@ def _client_number(heard: Heard, more_readings: Sequence[str], doubts: list[str]
     return (number if len(number) <= size else ""), is_ruc
 
 
-def build_draft(heard: Heard, current: CurrentDraft | None = None, more_readings: Sequence[str] = ()) -> DictationDTO:
+def build_draft(
+    heard: Heard, current: CurrentDraft | None = None, more_readings: Sequence[str] = (), catalog: Sequence[ShopProduct] = ()
+) -> DictationDTO:
     if not (heard.lines or heard.client_doc_number or heard.client_name or heard.client_phone):
         raise DictationFailedError(message=NOT_UNDERSTOOD)
     doubts: list[str] = []
@@ -237,10 +271,14 @@ def build_draft(heard: Heard, current: CurrentDraft | None = None, more_readings
         doubts.append(f"El celular {phone} no tiene 9 dígitos que empiecen con 9. Revísalo.")
         # Never cut a longer one down to 9: it would look right and reach somebody else.
         phone = phone if len(phone) < 9 else ""
-    lines = [draft for line in heard.lines for draft in _lines(line, doubts)]
+    products = Products(catalog, current)
+    lines = [draft for line in heard.lines for draft in _lines(line, doubts, products)]
     if not lines and current and current.lines:
         # Only the customer was dictated: what was already on the form stays.
-        lines = [DraftLineDTO(**line.model_dump()) for line in current.lines]
+        lines = [
+            DraftLineDTO(**line.model_dump(exclude={"product_id"}), product=products.of(line.description)[0] if line.product_id else None)
+            for line in current.lines
+        ]
     if not lines:
         doubts.append("No escuché qué vendiste.")
     if len(lines) > MAX_LINES:
@@ -262,7 +300,7 @@ class DictateDocument:
     def __init__(self, interpreter: Interpreter) -> None:
         self._interpreter = interpreter
 
-    def execute(self, audio: bytes, mime_type: str, context: DictationContext) -> DictationDTO:
+    def execute(self, audio: bytes, mime_type: str, context: DictationContext, catalog: Sequence[ShopProduct] = ()) -> DictationDTO:
         try:
             heard = Heard.model_validate(self._interpreter.interpret(audio, mime_type, context))
         except ValidationError as error:
@@ -273,7 +311,7 @@ class DictateDocument:
                 transcript=heard.transcript, document_type=DocumentType.BOLETA, client_doc_number="", client_name="",
                 client_address="", client_phone="", lines=[], doubts=[], other=True,
             )
-        return build_draft(heard, context.current, self._read_again(heard, audio, mime_type) if audio else [])
+        return build_draft(heard, context.current, self._read_again(heard, audio, mime_type) if audio else [], catalog)
 
     def _read_again(self, heard: Heard, audio: bytes, mime_type: str) -> list[str]:
         """More readings of a number that cannot be right, until one is. Usually none is needed."""

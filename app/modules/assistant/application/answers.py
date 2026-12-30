@@ -5,16 +5,17 @@ shop's own records, so bria never makes a number up; without data it says so. No
 """
 from __future__ import annotations
 
-import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
-from difflib import SequenceMatcher
 from enum import StrEnum
 from typing import Protocol, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
+
+from app.modules.emission.application.products import ProductOption
+from app.shared.domain.text_search import VAGUE, find_named, matches, said_in, words
 
 ZERO = Decimal("0")
 
@@ -29,6 +30,7 @@ class Topic(StrEnum):
     LOW_STOCK = "low_stock"
     PENDING = "pending"
     ISSUE = "issue"
+    RECEIVE = "receive"
     OPEN = "open"
     HELP = "help"
     UNKNOWN = "unknown"
@@ -53,6 +55,7 @@ class Screen(StrEnum):
     ISSUE = "issue"
     PURCHASES = "purchases"
     NEW_PURCHASE = "new_purchase"
+    ARRIVAL = "arrival"
     INVENTORY = "inventory"
     SUPPLIERS = "suppliers"
     FORECAST = "forecast"
@@ -60,6 +63,19 @@ class Screen(StrEnum):
     NOTICES = "notices"
     SETTINGS = "settings"
     NONE = "none"
+
+
+class Arrived(BaseModel):
+    """«Me llegaron 20 jeans azules»."""
+
+    subject: str = Field(default="", max_length=200)
+    quantity: int | None = None
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def _whole(cls, value: object) -> object:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 99_999 and value == int(value)
+        return int(value) if ok else None  # type: ignore[call-overload]
 
 
 class Question(BaseModel):
@@ -77,6 +93,8 @@ class Question(BaseModel):
     screen: Screen = Screen.NONE
     #: She is already saying the sale (a product or a customer), not just asking for the screen.
     sale: bool = False
+    #: What came to the shop, with topic «receive».
+    arrived: list[Arrived] = Field(default=[], max_length=30)
 
     @field_validator("date_from", "date_to", mode="before")
     @classmethod
@@ -147,6 +165,11 @@ class ProductStock:
     #: Category and the shop's own fields (size, colour…), with their names.
     details: tuple[tuple[str, str], ...] = ()
     text: str = ""
+    id: UUID | None = None
+
+    def option(self) -> ProductOption:
+        assert self.id is not None
+        return ProductOption(id=self.id, name=self.name, price=f"{self.price:.2f}" if self.price > 0 else "", stock=self.on_hand)
 
 
 @dataclass(frozen=True)
@@ -190,6 +213,14 @@ class Link(BaseModel):
     href: str
 
 
+class ArrivalDTO(BaseModel):
+    """Something that came, and which product of the shop it can be. None: it is new."""
+
+    said: str
+    quantity: int | None
+    options: list[ProductOption]
+
+
 class AnswerDTO(BaseModel):
     heard: str
     answer: str
@@ -199,6 +230,8 @@ class AnswerDTO(BaseModel):
     go: Link | None = None
     #: The same words are a sale: the app has them written on the form of Emitir.
     dictate: bool = False
+    #: Goods that came, for the app to write on their screen. Nothing is added until she confirms.
+    arrivals: list[ArrivalDTO] = []
     #: Sent back with the next question, so «¿y ayer?» is understood.
     question: Question
 
@@ -213,42 +246,6 @@ def amount(value: Decimal) -> str:
 
 def count(n: int, one: str, many: str) -> str:
     return f"{n:,} {one if n == 1 else many}"
-
-
-def words(text: str) -> list[str]:
-    """Without accents, capitals or plurals: «Jeans Azules» and «jean azul» are the same."""
-    plain = unicodedata.normalize("NFD", text.lower())
-    plain = "".join(c if c.isalnum() else " " for c in plain if unicodedata.category(c) != "Mn")
-    return [_singular(w) for w in plain.split() if w not in _FILLER]
-
-
-#: Alone they do not say which product it is.
-_VAGUE = {"talla", "color", "modelo", "marca", "tipo", "producto", "prenda", "ropa"}
-_FILLER = {"de", "del", "la", "el", "los", "las", "para", "con", "en", "y", "un", "una", "senor", "senora", "don", "dona"}
-
-
-def _singular(word: str) -> str:
-    if len(word) > 4 and word.endswith("es") and word[-3] not in "aeiou":
-        return word[:-2]
-    return word[:-1] if len(word) > 3 and word.endswith("s") else word
-
-
-def matches(asked: str, name: str) -> bool:
-    wanted, there = words(asked), words(name)
-    return bool(wanted) and all(_said(w, there) for w in wanted)
-
-
-def _stem(word: str) -> str:
-    return word[:-1] if len(word) > 3 and word[-1] in "ao" else word  # negro, negra
-
-
-def _said(word: str, there: list[str]) -> bool:
-    return any(
-        t == word or _stem(t) == _stem(word) or (len(word) > 3 and t.startswith(word))
-        # A letter heard or typed wrong. Never in numbers: size 30 is not size 32.
-        or (len(word) > 4 and word.isalpha() and t[0] == word[0] and SequenceMatcher(None, word, t).ratio() >= 0.86)
-        for t in there
-    )
 
 
 class Findable(Protocol):
@@ -269,8 +266,8 @@ def search(question: Question, items: list[T]) -> tuple[list[T], bool]:
             # Another name is the AI's idea: useful, but she is told it is not what she said.
             return found, asked == question.subject
     wanted = words(question.subject)
-    named = [w for w in wanted if w.isalpha() and w not in _VAGUE]
-    scored = [(sum(_said(w, there) for w in wanted), x) for x in items for there in [words(x.text or x.name)] if any(_said(w, there) for w in named)]
+    named = [w for w in wanted if w.isalpha() and w not in VAGUE]
+    scored = [(sum(said_in(w, there) for w in wanted), x) for x in items for there in [words(x.text or x.name)] if any(said_in(w, there) for w in named)]
     best = max((n for n, _ in scored), default=0)
     return ([x for n, x in scored if n == best] if best * 2 >= len(wanted) else []), False
 
@@ -311,16 +308,18 @@ def dates_of(question: Question, today: date, default: Period) -> tuple[date, da
 
 
 TEST_NOTE = "Son comprobantes de prueba."
-EXAMPLES = "Pregúntame, por ejemplo: ¿cuánto vendí hoy?, ¿qué se vende más este mes?, ¿qué me compró Rosa? o ¿a cuánto está la casaca negra?"
+EXAMPLES = "Pregúntame, por ejemplo: ¿cuánto vendí hoy?, ¿qué se vende más este mes?, ¿qué me compró Rosa? o ¿a cuánto está la casaca negra? También puedes decirme: me llegaron 20 jeans azules."
 #: The same names as the menu. Fixed here: the AI picks one of these and never writes an address.
 SCREENS = {
     Screen.HOME: Link(label="Hoy", href="/dashboard"), Screen.TILL: Link(label="Caja", href="/sales/new"),
     Screen.SALES: Link(label="Ventas", href="/sales"), Screen.ISSUE: Link(label="Emitir", href="/emitir"),
     Screen.PURCHASES: Link(label="Compras", href="/purchases"), Screen.NEW_PURCHASE: Link(label="Nueva compra", href="/purchases/new"),
+    Screen.ARRIVAL: Link(label="Llegó mercadería", href="/inventory/llego"),
     Screen.INVENTORY: Link(label="Inventario", href="/inventory"), Screen.SUPPLIERS: Link(label="Proveedores", href="/suppliers"),
     Screen.FORECAST: Link(label="Pronóstico", href="/forecasting"), Screen.REPORTS: Link(label="Reportes", href="/reports"),
     Screen.NOTICES: Link(label="Avisos", href="/notifications"), Screen.SETTINGS: Link(label="Configuración", href="/settings"),
 }
+MAX_OPTIONS = 6
 STOCK_LINK = Link(label="Ver inventario", href="/inventory")
 
 
@@ -332,7 +331,7 @@ class AskBria:
         answer = {
             Topic.SALES: self._sales, Topic.TOP_PRODUCTS: self._top, Topic.PRODUCT_SALES: self._product_sales,
             Topic.CUSTOMER: self._customer, Topic.STOCK: self._product, Topic.PRODUCT: self._product, Topic.LOW_STOCK: self._low_stock,
-            Topic.PENDING: self._pending, Topic.ISSUE: self._issue, Topic.OPEN: self._open, Topic.HELP: self._help, Topic.UNKNOWN: self._unknown,
+            Topic.PENDING: self._pending, Topic.ISSUE: self._issue, Topic.RECEIVE: self._receive, Topic.OPEN: self._open, Topic.HELP: self._help, Topic.UNKNOWN: self._unknown,
         }[question.topic](company_id, question, today)
         answer.heard = question.transcript.strip()
         answer.go = answer.go or SCREENS.get(question.screen)
@@ -402,7 +401,7 @@ class AskBria:
             Row(label=f"{_day(p.day, today)}{f' · {p.customer}' if len(names) > 1 else ''}", value=soles(p.total)) for p in found[:5]
         ])
 
-    NO_PRODUCTS = "Todavía no tienes productos en el inventario de bria, así que no puedo contarlos. Lo de «Emitir» no descuenta stock."
+    NO_PRODUCTS = "Todavía no tienes productos en el inventario de bria, así que no puedo contarlos. Cuando te llegue mercadería, dímelo y la anotamos."
 
     def _product(self, company_id: UUID, q: Question, today: date) -> AnswerDTO:
         """By its name or by how it is described: colour, size, brand, category or code."""
@@ -486,6 +485,27 @@ class AskBria:
         if q.sale:
             return AnswerDTO(heard="", question=q, go=SCREENS[Screen.ISSUE], dictate=True, answer="La escribo en Emitir. Revísala antes de emitir.")
         return AnswerDTO(heard="", question=q, go=SCREENS[Screen.ISSUE], answer="Te llevo a Emitir. Dicta ahí la venta y revísala antes de enviarla.")
+
+    def _receive(self, company_id: UUID, q: Question, today: date) -> AnswerDTO:
+        came = [x for x in q.arrived if words(x.subject)]
+        if not came and q.screen not in (Screen.NONE, Screen.ARRIVAL):  # the supplier's invoice has its own screen
+            return self._open(company_id, q, today)
+        products = self._reader.stock(company_id) if came else []
+        arrivals = [
+            ArrivalDTO(said=x.subject.strip(), quantity=x.quantity, options=[p.option() for p in find_named(x.subject, products)[:MAX_OPTIONS]])
+            for x in came
+        ]
+        if not arrivals:
+            text = "Vamos a anotar lo que llegó. Dime qué es y cuántos, o búscalo ahí."
+        elif len(arrivals) > 1:
+            text = f"Anoté {len(arrivals)} productos. Revísalos y confirma para sumarlos a tu inventario."
+        elif not arrivals[0].options:
+            text = f"«{arrivals[0].said}» no está en tu inventario. Te lo dejo listo para crearlo."
+        elif len(arrivals[0].options) == 1:
+            text = f"Encontré {arrivals[0].options[0].name}. Revisa la cantidad y confirma."
+        else:
+            text = f"Tienes {len(arrivals[0].options)} productos parecidos a «{arrivals[0].said}». Elige cuál es."
+        return AnswerDTO(heard="", question=q, answer=text, go=SCREENS[Screen.ARRIVAL], arrivals=arrivals)
 
     def _open(self, company_id: UUID, q: Question, today: date) -> AnswerDTO:
         screen = SCREENS.get(q.screen)

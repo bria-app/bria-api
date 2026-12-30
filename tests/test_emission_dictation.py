@@ -164,7 +164,7 @@ def test_dictating_only_fills_the_form(client: TestClient, ear: FakeInterpreter)
     url = f"{API}/companies/{company_id}/electronic-documents"
     res = _send(client, url, headers)
     assert res.status_code == 200, res.text
-    assert res.json()["lines"] == [{"description": "Jean", "quantity": "2", "unit_price": "90.00", "choice": None}]
+    assert res.json()["lines"] == [{"description": "Jean", "quantity": "2", "unit_price": "90.00", "choice": None, "product": None, "options": []}]
     assert ear.calls == [(b"voz", "audio/webm")]
     assert client.get(url, headers=headers).json() == []
     assert _send(client, url, headers, kind="audio/mp4").status_code == 200
