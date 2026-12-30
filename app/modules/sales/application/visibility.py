@@ -27,6 +27,7 @@ def order_for(role: str, order: SalesOrderDTO) -> SalesOrderDTO:
         update={
             "cost_total": None,
             "gross_margin": None,
+            "units_without_cost": 0,
             "lines": [line.model_copy(update={"unit_cost": None}) for line in order.lines],
         }
     )
@@ -43,7 +44,7 @@ def order_page_for(role: str, page: SalesOrderPageDTO) -> SalesOrderPageDTO:
 def summary_for(role: str, summary: SalesSummaryDTO) -> SalesSummaryDTO:
     if can_see_costs(role):
         return summary
-    return summary.model_copy(update={"cost_total": None, "gross_margin": None, "margin_pct": None})
+    return summary.model_copy(update={"cost_total": None, "gross_margin": None, "margin_pct": None, "units_without_cost": 0})
 
 
 def sales_for(role: str, sales: list[SaleDTO]) -> list[SaleDTO]:

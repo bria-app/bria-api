@@ -342,7 +342,8 @@ class SqlProductTimelineQuery:
         on_hand = balance + future
 
         avg_price = (revenue_365 / units[365]).quantize(Decimal("0.01")) if units[365] else None
-        margin = float(((revenue_365 - cost_365) / revenue_365) * 100) if revenue_365 > 0 else None
+        net_365 = revenue_365 / Decimal("1.18")  # costs are kept without IGV; cost 0 is a cost nobody wrote
+        margin = float((net_365 - cost_365) / net_365 * 100) if net_365 > 0 and cost_365 > 0 else None
         # Same pace rule as the inventory overview: the latest forecast when there is
         # one, else the last 30 days — so every screen quotes the same coverage.
         forecast_rate = forecast_daily_rates(s, company_id).get(product_id)
