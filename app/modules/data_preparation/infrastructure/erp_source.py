@@ -24,6 +24,7 @@ from app.modules.inventory.infrastructure.persistence.models import InventoryMov
 from app.modules.inventory.infrastructure.persistence.queries import stock_on_hand_map
 from app.modules.products.infrastructure.persistence.models import CategoryModel, ProductModel
 from app.modules.purchases.infrastructure.persistence.models import PurchaseModel
+from app.modules.sales.infrastructure.persistence.filters import not_voided
 from app.modules.sales.infrastructure.persistence.models import LostSaleModel, SaleModel
 from app.modules.suppliers.infrastructure.persistence.models import SupplierModel
 from app.shared.domain.errors import ValidationError
@@ -57,7 +58,8 @@ class ErpDataSource:
                 raise ValidationError(message="Los meses deben estar entre 1 y 120.")
             since = as_of - timedelta(days=round(months * 30.4375))
             sold = select(SaleModel.product_id).where(
-                SaleModel.company_id == company_id, SaleModel.sale_date >= since, SaleModel.sale_date < as_of
+                SaleModel.company_id == company_id, SaleModel.sale_date >= since, SaleModel.sale_date < as_of,
+                not_voided(company_id),
             )
             stmt = base.where(ProductModel.id.in_(sold))
         elif kind == "supplier":
@@ -69,7 +71,7 @@ class ErpDataSource:
         elif kind == "seller":
             seller_id = self._uuid(scope.get("seller_id"), "vendedor")
             sold = select(SaleModel.product_id).where(
-                SaleModel.company_id == company_id, SaleModel.seller_id == seller_id
+                SaleModel.company_id == company_id, SaleModel.seller_id == seller_id, not_voided(company_id)
             )
             stmt = base.where(ProductModel.id.in_(sold))
         elif kind == "category":
@@ -144,7 +146,7 @@ class ErpDataSource:
 
         for pid, day, units, lines in self._s.execute(
             select(SaleModel.product_id, SaleModel.sale_date, func.sum(SaleModel.quantity), func.count())
-            .where(SaleModel.company_id == company_id, SaleModel.product_id.in_(ids), SaleModel.sale_date < end)
+            .where(SaleModel.company_id == company_id, SaleModel.product_id.in_(ids), SaleModel.sale_date < end, not_voided(company_id))
             .group_by(SaleModel.product_id, SaleModel.sale_date)
         ).all():
             h = histories[pid]
@@ -204,6 +206,7 @@ class ErpDataSource:
                 SaleModel.product_id.in_(product_ids),
                 SaleModel.sale_date >= start,
                 SaleModel.sale_date < end_exclusive,
+                not_voided(company_id),
             )
             .group_by(SaleModel.product_id, SaleModel.sale_date)
         ).all():

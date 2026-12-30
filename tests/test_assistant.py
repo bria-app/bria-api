@@ -297,3 +297,24 @@ def test_a_sale_said_anywhere_goes_to_the_form(client: TestClient, ear: FakeList
     assert shop.ask(topic=Topic.ISSUE)["dictate"] is False
     # Only a sale is written down, whatever else the AI marks.
     assert shop.ask(topic=Topic.SALES, sale=True)["dictate"] is False
+
+
+def test_goods_that_came_are_located_and_nothing_is_added(client: TestClient, ear: FakeListener) -> None:
+    shop = Shop(client, ear, "llega")
+    for name in ("Jean azul", "Jean negro", "Polo blanco"):
+        client.post(f"{shop.url}/products", headers=shop.headers, json={"name": name, "unit_price": "50", "initial_stock": 3})
+    a = shop.ask(topic=Topic.RECEIVE, arrived=[
+        {"subject": "jeans", "quantity": 20}, {"subject": "polos blancos", "quantity": 12}, {"subject": "casaca", "quantity": None}])
+    assert [([o["name"] for o in x["options"]], x["quantity"]) for x in a["arrivals"]] == [
+        (["Jean azul", "Jean negro"], 20), (["Polo blanco"], 12), ([], None)]
+    assert a["go"]["href"] == "/inventory/llego"
+    stock = client.get(f"{shop.url}/inventory/current-stock", headers=shop.headers).json()
+    assert {x["quantity_on_hand"] for x in stock} == {3}
+    assert "no está en tu inventario" in shop.ask(topic=Topic.RECEIVE, arrived=[{"subject": "casaca", "quantity": 2}])["answer"]
+    assert shop.ask(topic=Topic.RECEIVE)["arrivals"] == []
+    assert shop.ask(topic=Topic.RECEIVE, screen=Screen.NEW_PURCHASE)["go"]["href"] == "/purchases/new"
+
+
+@pytest.mark.parametrize(("said", "kept"), [(12, 12), (12.0, 12), (1.5, None), (-3, None), (True, None), ("x", None), (10**9, None)])
+def test_an_odd_quantity_is_asked_not_guessed(said: Any, kept: int | None) -> None:
+    assert Question.model_validate({"topic": "receive", "arrived": [{"subject": "jean", "quantity": said}]}).arrived[0].quantity == kept

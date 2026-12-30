@@ -88,6 +88,15 @@ class DocumentRepository(Protocol):
     def commit(self) -> None: ...
 
 
+class Shop(Protocol):
+    """The sales history and the stock. A line without a product touches neither."""
+
+    def sell(self, document: ElectronicDocument) -> None: ...
+    def undo(self, company_id: UUID, document_id: UUID, reason: str) -> None:
+        """Gives everything back. Once: repeating it changes nothing."""
+        ...
+
+
 class SunatGateway(Protocol):
     def sign(self, document: ElectronicDocument) -> tuple[bytes, str]:
         """(signed XML, digest printed on the comprobante)."""

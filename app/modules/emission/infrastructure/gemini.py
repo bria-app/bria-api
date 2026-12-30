@@ -69,7 +69,7 @@ def instructions(context: DictationContext) -> str:
     if context.known_products:
         text += PRODUCTS + json.dumps(context.known_products, ensure_ascii=False)
     if context.current:
-        text += CURRENT + context.current.model_dump_json()
+        text += CURRENT + context.current.model_dump_json(exclude={"lines": {"__all__": {"product_id"}}})
     if context.text:
         text += "\n\nNo hay audio. Lo que dictó, escrito: " + json.dumps(context.text, ensure_ascii=False)
     return text

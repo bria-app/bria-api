@@ -7,6 +7,7 @@ snapshots, automatic stockout detection, company-wide current stock) remain plac
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -21,6 +22,7 @@ from app.modules.inventory.application.dtos import (
     StockLevelDTO,
     StockoutDTO,
 )
+from app.modules.inventory.application.use_cases.arrival import ArrivalLine, ArrivedDTO, NewProduct, ReceiveGoods
 from app.modules.inventory.application.use_cases.movement import (
     CreateMovement,
     GetCompanyStockLevels,
@@ -58,12 +60,13 @@ from app.modules.inventory.infrastructure.adapters.costing import (
     SqlStockReader,
 )
 from app.modules.inventory.infrastructure.persistence.overview import SqlInventoryOverviewQuery
-from app.modules.inventory.presentation.schemas import StockAdjustmentRequest
+from app.modules.inventory.presentation.schemas import ArrivalRequest, StockAdjustmentRequest
 from app.modules.inventory.presentation.dependencies import (
     get_inbound_costing,
     get_overview_query,
     get_stock_reader,
     get_movement_repository,
+    get_product_creator,
     get_product_repository,
     get_replenishment_repository,
     get_snapshot_repository,
@@ -112,6 +115,21 @@ def get_inventory_valuation(
     query: SqlInventoryOverviewQuery = Depends(get_overview_query),
 ) -> InventoryValuationDTO:
     return valuation_for(current.role, query.valuation(company_id))
+
+
+@router.post("/arrivals", response_model=list[ArrivedDTO], status_code=201)
+def receive_goods(
+    company_id: UUID,
+    request: ArrivalRequest,
+    _: AuthenticatedUser = Depends(require_company_access),
+    products: ProductRepository = Depends(get_product_repository),
+    movements: InventoryMovementRepository = Depends(get_movement_repository),
+    create: Callable[[UUID, NewProduct], UUID] = Depends(get_product_creator),
+) -> list[ArrivedDTO]:
+    """«Llegó mercadería»: adds units, and creates the products that are new."""
+    return ReceiveGoods(products, movements, create).execute(company_id, request.request_id, [
+        ArrivalLine(x.quantity, x.product_id or NewProduct(x.name.strip(), x.unit_price, x.barcode)) for x in request.lines
+    ])
 
 
 @router.post("/adjustments", response_model=AdjustmentResultDTO, status_code=201)
@@ -185,9 +203,10 @@ def create_movement(
     request: CreateMovementRequest,
     _: AuthenticatedUser = Depends(require_company_access),
     repo: InventoryMovementRepository = Depends(get_movement_repository),
+    products: ProductRepository = Depends(get_product_repository),
     costing: SqlInboundCosting = Depends(get_inbound_costing),
 ) -> MovementDTO:
-    return CreateMovement(repo, costing).execute(
+    return CreateMovement(repo, products, costing).execute(
         company_id,
         product_id=request.product_id,
         movement_type=parse_movement_type(request.movement_type),

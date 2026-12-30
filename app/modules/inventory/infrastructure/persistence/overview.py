@@ -31,6 +31,7 @@ from app.modules.inventory.infrastructure.persistence.models import InventoryMov
 from app.modules.inventory.infrastructure.persistence.queries import stock_on_hand_map
 from app.modules.products.infrastructure.persistence.models import CategoryModel, ProductModel
 from app.modules.recommendations.domain.services import SAFETY_MARGIN_DAYS, effective_lead_time
+from app.modules.sales.infrastructure.persistence.filters import not_voided
 from app.modules.sales.infrastructure.persistence.models import LostSaleModel, SaleModel
 
 LIMA = ZoneInfo("America/Lima")
@@ -127,7 +128,7 @@ class SqlInventoryOverviewQuery:
             pid: int(q or 0)
             for pid, q in s.execute(
                 select(SaleModel.product_id, func.sum(SaleModel.quantity))
-                .where(SaleModel.company_id == company_id, SaleModel.sale_date >= since)
+                .where(SaleModel.company_id == company_id, SaleModel.sale_date >= since, not_voided(company_id))
                 .group_by(SaleModel.product_id)
             ).all()
         }

@@ -19,6 +19,7 @@ from app.modules.emission.domain.enums import EmissionStatus, Environment
 from app.modules.emission.domain.ports import SunatGateway
 from app.modules.emission.infrastructure.persistence.models import ElectronicDocumentModel as Model
 from app.modules.emission.infrastructure.persistence.repositories import SqlCredentialRepository, SqlDocumentRepository
+from app.modules.emission.infrastructure.shop import SqlShop
 from app.modules.emission.infrastructure.sunat.beta import SunatBetaGateway
 from app.modules.emission.infrastructure.sunat.production import SunatByEnvironment, SunatProductionGateway
 
@@ -50,7 +51,7 @@ def resend_pending(sessions: Callable[[], Session], make_gateway: Callable[[Sess
     for company_id, document_id in pending:
         try:
             with sessions() as session:
-                result = ResendDocument(SqlDocumentRepository(session), make_gateway(session)).execute(company_id, document_id)
+                result = ResendDocument(SqlDocumentRepository(session), make_gateway(session), SqlShop(session)).execute(company_id, document_id)
                 answered += result.status != EmissionStatus.PENDIENTE
         except Exception as error:  # noqa: BLE001  (one comprobante must not stop the others)
             logger.error("Could not send again a pending comprobante: %s", type(error).__name__)

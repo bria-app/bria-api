@@ -1,4 +1,4 @@
-"""Emission module — boletas and facturas sent to SUNAT, with free-text lines (no inventory)."""
+"""Emission module — boletas and facturas sent to SUNAT."""
 from __future__ import annotations
 
 import io
@@ -40,6 +40,7 @@ from app.modules.emission.infrastructure.gemini import GeminiInterpreter, is_con
 from app.modules.emission.infrastructure.pdf import render_pdf
 from app.modules.emission.infrastructure.persistence.repositories import SqlCredentialRepository, SqlDocumentRepository
 from app.modules.emission.infrastructure.retry import gateway
+from app.modules.emission.infrastructure.shop import SqlShop
 from app.modules.emission.infrastructure.sunat.ubl import LIMA
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.shared.domain.errors import ValidationError
@@ -65,6 +66,8 @@ class LineRequest(BaseModel):
     description: Annotated[Text, AfterValidator(_required)]
     quantity: Decimal = Field(gt=0, le=999_999, decimal_places=3)
     unit_price: Decimal = Field(gt=0, le=9_999_999, decimal_places=2)
+    #: A product of the inventory. Without it the line is free text and nothing else moves.
+    product_id: UUID | None = None
 
 
 class IssueRequest(BaseModel):
@@ -93,6 +96,10 @@ def get_sunat(db: Session = Depends(get_db, scope="function")) -> SunatGateway:
     return gateway(db)
 
 
+def get_shop(db: Session = Depends(get_db, scope="function")) -> SqlShop:
+    return SqlShop(db)
+
+
 def get_activation(company_id: UUID, db: Session = Depends(get_db, scope="function")) -> Activation | None:
     return SqlCredentialRepository(db).activation(company_id)
 
@@ -105,6 +112,8 @@ def get_registry() -> ClientRegistry:
     return decolecta.DecolectaRegistry()
 
 
+#: Names the AI is given to recognize the words. More of them make it slower, not better.
+MAX_KNOWN = 120
 can_issue = Depends(require_role("owner", "admin"))
 
 
@@ -147,9 +156,10 @@ def issue_document(
     _: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
     sunat: SunatGateway = Depends(get_sunat),
+    shop: SqlShop = Depends(get_shop),
     activation: Activation | None = Depends(get_activation),
 ) -> ElectronicDocumentDTO:
-    return IssueDocument(documents, sunat, activation).execute(
+    return IssueDocument(documents, sunat, shop, activation).execute(
         company_id,
         expected=request.environment,
         request_id=request.request_id,
@@ -159,7 +169,7 @@ def issue_document(
         client_name=request.client_name,
         client_address=request.client_address,
         lines=[
-            EmissionLine(x.description, x.quantity, x.unit_price.quantize(Decimal("0.01"))) for x in request.lines
+            EmissionLine(x.description, x.quantity, x.unit_price.quantize(Decimal("0.01")), x.product_id) for x in request.lines
         ],
     )
 
@@ -173,6 +183,7 @@ def dictate_document(
     _: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
     interpreter: Interpreter = Depends(get_interpreter),
+    shop: SqlShop = Depends(get_shop),
 ) -> DictationDTO:
     """Fills the form from a recording (or the same thing written, `text`), or updates what it already has (`current`, as JSON).
     Nothing is saved or issued."""
@@ -184,8 +195,10 @@ def dictate_document(
     except InvalidBody as error:
         raise ValidationError(message="No pudimos leer lo que ya estaba escrito. Actualiza la página.") from error
     sold = (line.description for document in documents.latest(company_id, 50) for line in document.lines)
-    context = DictationContext(known_products=list(dict.fromkeys(sold))[:40], current=draft, text="" if audio else text.strip())
-    return DictateDocument(interpreter).execute(content, mime_type, context)
+    catalog = shop.catalog(company_id)
+    known = [*list(dict.fromkeys(sold))[:40], *(p.name for p in catalog)]
+    context = DictationContext(known_products=list(dict.fromkeys(known))[:MAX_KNOWN], current=draft, text="" if audio else text.strip())
+    return DictateDocument(interpreter).execute(content, mime_type, context, catalog)
 
 
 @router.post("/{document_id}/send", response_model=ElectronicDocumentDTO, dependencies=[can_issue])
@@ -195,8 +208,9 @@ def resend_document(
     _: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
     sunat: SunatGateway = Depends(get_sunat),
+    shop: SqlShop = Depends(get_shop),
 ) -> ElectronicDocumentDTO:
-    return ResendDocument(documents, sunat).execute(company_id, document_id)
+    return ResendDocument(documents, sunat, shop).execute(company_id, document_id)
 
 
 @router.post("/{document_id}/cancel", response_model=ElectronicDocumentDTO, status_code=201, dependencies=[can_issue])
@@ -207,9 +221,10 @@ def cancel_document(
     _: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
     sunat: SunatGateway = Depends(get_sunat),
+    shop: SqlShop = Depends(get_shop),
 ) -> ElectronicDocumentDTO:
     """Returns the credit note."""
-    return CancelDocument(documents, sunat).execute(
+    return CancelDocument(documents, sunat, shop).execute(
         company_id, document_id, request_id=request.request_id, reason=request.reason
     )
 

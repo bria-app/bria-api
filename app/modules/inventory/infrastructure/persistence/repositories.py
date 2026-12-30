@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.modules.companies.infrastructure.persistence.models import CompanyModel
 from app.modules.inventory.domain.entities import (
     InventoryMovement,
     Replenishment,
@@ -34,6 +35,8 @@ from app.modules.inventory.infrastructure.persistence.models import (
     StockSnapshotModel,
 )
 
+from app.modules.inventory.infrastructure.persistence.queries import stock_on_hand_map
+
 
 class SqlInventoryMovementRepository:
     def __init__(self, session: Session) -> None:
@@ -42,6 +45,19 @@ class SqlInventoryMovementRepository:
     def get_by_id(self, movement_id: UUID) -> InventoryMovement | None:
         model = self._session.get(InventoryMovementModel, movement_id)
         return movement_to_entity(model) if model else None
+
+    def lock(self, company_id: UUID) -> None:
+        self._session.execute(select(CompanyModel.id).where(CompanyModel.id == company_id).with_for_update())
+
+    def list_by_reference(self, company_id: UUID, reference_type: str, reference_id: UUID) -> list[InventoryMovement]:
+        rows = self._session.execute(select(InventoryMovementModel).where(
+            InventoryMovementModel.company_id == company_id, InventoryMovementModel.reference_type == reference_type,
+            InventoryMovementModel.reference_id == reference_id,
+        ).order_by(InventoryMovementModel.created_at)).scalars()
+        return [movement_to_entity(m) for m in rows]
+
+    def stock_by_product(self, company_id: UUID) -> dict[UUID, int]:
+        return stock_on_hand_map(self._session, company_id)
 
     def list_by_product(
         self, product_id: UUID, offset: int = 0, limit: int = 50
