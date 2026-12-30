@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.forecasting.infrastructure.persistence.models import ForecastRunModel
@@ -19,6 +19,7 @@ from app.modules.inventory.infrastructure.persistence.queries import stock_on_ha
 from app.modules.products.infrastructure.persistence.models import ProductModel
 from app.modules.purchases.infrastructure.persistence.models import PurchaseModel
 from app.modules.sales.domain.enums import OrderStatus
+from app.modules.sales.domain.services import profit
 from app.modules.sales.infrastructure.persistence.models import (
     LostSaleModel,
     SaleModel,
@@ -111,13 +112,22 @@ class SqlErpSummaryReader:
         ).all()
         top_rows = per_product[:6]
 
-        # Gross margin (30d): what was sold minus what those units cost.
-        cost_30 = _f(
-            self._s.execute(
-                select(func.coalesce(func.sum(func.coalesce(sub.c.unit_cost, 0) * sub.c.quantity), 0))
-            ).scalar_one()
+        # Gross margin (30d), without IGV like in Ventas: what was sold minus what those units cost.
+        has_cost = sub.c.unit_cost > 0
+        cost_30, known_units, known_gross = self._s.execute(
+            select(
+                func.coalesce(func.sum(func.coalesce(sub.c.unit_cost, 0) * sub.c.quantity), 0),
+                func.coalesce(func.sum(case((has_cost, sub.c.quantity), else_=0)), 0),
+                func.coalesce(func.sum(case((has_cost, sub.c.total_amount), else_=0)), 0),
+            )
+        ).one()
+        without_cost_30 = units_30 - int(known_units)
+        gross_margin_30, measured_30 = profit(
+            net=Decimal(str(rev_30)) / Decimal("1.18"),
+            known_gross=Decimal(str(known_gross)),
+            cost=Decimal(str(cost_30)),
+            units_without_cost=without_cost_30,
         )
-        gross_margin_30 = rev_30 - cost_30
 
         products = {
             p.id: p
@@ -225,8 +235,9 @@ class SqlErpSummaryReader:
             "lost_sales_30d_units": int(lost_units or 0),
             "top_products": top_products,
             "bottom_products": bottom_products,
-            "gross_margin_30d": round(gross_margin_30, 2),
-            "margin_pct_30d": round(gross_margin_30 / rev_30 * 100, 1) if rev_30 > 0 else None,
+            "gross_margin_30d": round(float(gross_margin_30), 2) if gross_margin_30 is not None else None,
+            "margin_pct_30d": round(float(gross_margin_30 / measured_30) * 100, 1) if gross_margin_30 is not None and measured_30 > 0 else None,
+            "units_without_cost_30d": without_cost_30,
             "sales_by_day": sales_by_day,
             "has_forecast": latest_run is not None,
         }

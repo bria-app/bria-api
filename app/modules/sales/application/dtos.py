@@ -115,6 +115,8 @@ class SalesOrderDTO(BaseModel):
     # None when the caller may not see costs (role seller).
     cost_total: Decimal | None
     gross_margin: Decimal | None
+    #: Left out of gross_margin: nobody wrote what they cost.
+    units_without_cost: int = 0
     status: str
     notes: str
     sold_at: datetime
@@ -206,6 +208,8 @@ class SalesSummaryDTO(BaseModel):
     cost_total: Decimal | None
     gross_margin: Decimal | None
     margin_pct: Decimal | None
+    #: Left out of gross_margin and margin_pct (both None when no unit has a cost).
+    units_without_cost: int = 0
     voided_orders: int
     by_payment_method: list[PaymentMethodBreakdownDTO]
     by_seller: list[SellerBreakdownDTO]

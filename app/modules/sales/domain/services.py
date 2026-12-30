@@ -1,7 +1,8 @@
-"""Sales module domain — pure helpers (time zone, numbering)."""
+"""Sales module domain — pure helpers (time zone, numbering, profit)."""
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
 from app.modules.sales.domain.enums import SalesDocumentType
@@ -40,3 +41,21 @@ def document_number(
     if document_type != SalesDocumentType.NOTA_VENTA and series and correlativo:
         return f"{series}-{correlativo:08d}"
     return nota_venta_number(order_number)
+
+
+_WITH_IGV = Decimal("1.18")
+
+
+def profit(
+    *, net: Decimal, known_gross: Decimal, cost: Decimal, units_without_cost: int
+) -> tuple[Decimal | None, Decimal]:
+    """What the sales left without IGV, and the net revenue it is measured against.
+
+    A product saved without its cost has cost 0: counting it would call the whole price profit. Those
+    units are left out of both figures; with no known cost at all there is no profit to tell (None).
+    ``known_gross`` is what the units with a cost were sold for, IGV included.
+    """
+    if not units_without_cost:
+        return net - cost, net
+    base = (known_gross / _WITH_IGV).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return (base - cost if base > 0 else None), base

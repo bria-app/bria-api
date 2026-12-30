@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, literal, or_, select
+from sqlalchemy import String, case, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.invoicing.infrastructure.persistence.models import InvoiceModel
@@ -28,7 +28,7 @@ from app.modules.sales.application.dtos import (
     SellerBreakdownDTO,
     TopProductDTO,
 )
-from app.modules.sales.domain.services import document_number, lima_day_bounds
+from app.modules.sales.domain.services import document_number, lima_day_bounds, profit
 from app.modules.sales.infrastructure.persistence.mappers import lost_sale_to_entity
 from app.modules.sales.infrastructure.persistence.models import (
     LostSaleModel,
@@ -66,8 +66,8 @@ class SqlSalesOrderReadModel:
             .order_by(ProductModel.name)
         ).all()
         lines: list[SalesOrderLineDTO] = []
-        cost_total = ZERO
-        units = 0
+        cost_total = known_gross = ZERO
+        units = without_cost = 0
         for s, name, sku in rows:
             gross = s.unit_price * s.quantity
             lines.append(
@@ -83,8 +83,15 @@ class SqlSalesOrderReadModel:
                     unit_cost=s.unit_cost,
                 )
             )
-            cost_total += (s.unit_cost or ZERO) * s.quantity
+            if s.unit_cost:
+                cost_total += s.unit_cost * s.quantity
+                known_gross += s.total_amount
+            else:
+                without_cost += s.quantity
             units += s.quantity
+        margin, _ = profit(
+            net=_dec(o.subtotal), known_gross=known_gross, cost=_dec(cost_total), units_without_cost=without_cost
+        )
         change = None
         if o.payment_method == "efectivo" and o.amount_received is not None:
             change = _dec(o.amount_received - o.total)
@@ -115,7 +122,8 @@ class SqlSalesOrderReadModel:
             items_count=len(lines),
             units=units,
             cost_total=_dec(cost_total),
-            gross_margin=_dec(o.subtotal - cost_total),
+            gross_margin=margin,
+            units_without_cost=without_cost,
             status=o.status,
             notes=o.notes,
             sold_at=o.sold_at,
@@ -257,10 +265,13 @@ class SqlSalesOrderReadModel:
             select(func.count(SalesOrderModel.id)).where(*base, SalesOrderModel.status == "voided")
         ).scalar_one()
 
-        units, cost = self._session.execute(
+        has_cost = SaleModel.unit_cost > 0
+        units, cost, known_units, known_gross = self._session.execute(
             select(
                 func.coalesce(func.sum(SaleModel.quantity), 0),
                 func.coalesce(func.sum(SaleModel.quantity * func.coalesce(SaleModel.unit_cost, 0)), 0),
+                func.coalesce(func.sum(case((has_cost, SaleModel.quantity), else_=0)), 0),
+                func.coalesce(func.sum(case((has_cost, SaleModel.total_amount), else_=0)), 0),
             )
             .join(SalesOrderModel, SalesOrderModel.id == SaleModel.order_id)
             .where(*completed)
@@ -358,7 +369,10 @@ class SqlSalesOrderReadModel:
         revenue_d = _dec(revenue)
         revenue_net_d = _dec(revenue_net)
         cost_d = _dec(cost)
-        margin = revenue_net_d - cost_d
+        without_cost = int(units) - int(known_units)
+        margin, measured = profit(
+            net=revenue_net_d, known_gross=_dec(known_gross), cost=cost_d, units_without_cost=without_cost
+        )
         n_orders = int(orders)
         return SalesSummaryDTO(
             date_from=date_from,
@@ -371,7 +385,8 @@ class SqlSalesOrderReadModel:
             units=int(units),
             cost_total=cost_d,
             gross_margin=margin,
-            margin_pct=_dec(margin * 100 / revenue_net_d) if revenue_net_d else ZERO,
+            margin_pct=None if margin is None else _dec(margin * 100 / measured) if measured else ZERO,
+            units_without_cost=without_cost,
             voided_orders=int(voided),
             by_payment_method=by_payment,
             by_seller=by_seller,
