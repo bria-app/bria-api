@@ -20,6 +20,12 @@ def create_refresh_token(subject: str | Any, extra_claims: Optional[Dict[str, An
     encoded_jwt = jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
     return cast(str, encoded_jwt)
 
+def create_reset_token(subject: str, extra_claims: Dict[str, Any]) -> str:
+    """Only lets its holder choose a new password: without tenant and role it opens nothing else."""
+    expire = datetime.now(timezone.utc) + timedelta(minutes=10)
+    to_encode = {**extra_claims, "exp": expire, "sub": subject, "type": "reset"}
+    return cast(str, jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm))
+
 def decode_token(token: str) -> Dict[str, Any]:
     """Decodes a JWT and returns its claims. Raises UnauthorizedError if invalid or expired."""
     try:

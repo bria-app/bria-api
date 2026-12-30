@@ -8,6 +8,8 @@ from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
 from app.modules.auth.application.attempts import AttemptLimiter
+from app.modules.auth.application.codes import SendLimiter
+from app.modules.auth.infrastructure.persistence.repositories import SqlCodeStore
 from app.modules.companies.infrastructure.persistence.repositories import (
     SqlCompanyRepository,
     SqlUserRepository,
@@ -23,12 +25,21 @@ def get_user_repository(db: Session = Depends(get_db, scope="function")) -> SqlU
     return SqlUserRepository(db)
 
 
-#: One for the whole process.
+def get_code_store(db: Session = Depends(get_db, scope="function")) -> SqlCodeStore:
+    return SqlCodeStore(db)
+
+
+#: One of each for the whole process.
 password_attempts = AttemptLimiter()
+code_sends = SendLimiter()
 
 
 def get_password_attempts() -> AttemptLimiter:
     return password_attempts
+
+
+def get_code_sends() -> SendLimiter:
+    return code_sends
 
 
 def get_client_ip(request: Request) -> str:

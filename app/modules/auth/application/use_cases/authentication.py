@@ -43,17 +43,17 @@ def _nobodys_hash() -> str:
     return hash_password("no account has this password")
 
 
-def _password_mark(user: User) -> str:
+def password_mark(user: User) -> str:
     """Changes with the password and reveals nothing about it: ties a session to that password."""
     return hashlib.sha256(user.hashed_password.encode()).hexdigest()[:16]
 
 
-def _issue_tokens(user: User) -> TokenDTO:
+def issue_tokens(user: User) -> TokenDTO:
     """Build access + refresh tokens carrying tenant and role claims."""
     claims = {"company_id": str(user.company_id), "role": user.role.value}
     return TokenDTO(
         access_token=create_access_token(subject=str(user.id), extra_claims=claims),
-        refresh_token=create_refresh_token(subject=str(user.id), extra_claims={"pwd": _password_mark(user)}),
+        refresh_token=create_refresh_token(subject=str(user.id), extra_claims={"pwd": password_mark(user)}),
     )
 
 
@@ -103,7 +103,7 @@ class RegisterAccount:
                 status=UserStatus.ACTIVE,
             )
         )
-        return _issue_tokens(owner)
+        return issue_tokens(owner)
 
 
 class Login:
@@ -132,7 +132,7 @@ class Login:
             raise ForbiddenError(message="Tu usuario está desactivado. Consulta con el administrador.")
         user.record_login()
         self._users.update(user)
-        return _issue_tokens(user)
+        return issue_tokens(user)
 
 
 class RefreshToken:
@@ -154,9 +154,9 @@ class RefreshToken:
         # A changed password ends the sessions opened with the old one (a lost phone). Tokens from
         # before this mark existed have none: they still work until they expire.
         mark = payload.get("pwd")
-        if mark is not None and not hmac.compare_digest(str(mark), _password_mark(user)):
+        if mark is not None and not hmac.compare_digest(str(mark), password_mark(user)):
             raise UnauthorizedError(message="Tu contraseña cambió. Vuelve a iniciar sesión.")
-        return _issue_tokens(user)
+        return issue_tokens(user)
 
 
 class GetCurrentUserProfile:

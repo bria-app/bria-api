@@ -32,7 +32,7 @@ class AttemptLimiter:
         self._failures: dict[Key, list[float]] = {}
 
     @contextmanager
-    def attempt(self, account: str, ip: str) -> Generator[None, None, None]:
+    def attempt(self, account: str, ip: str, wrong: str = "una contraseña incorrecta") -> Generator[None, None, None]:
         """Wraps one password check. It counts as failed until it ends well, so many requests at
         the same time cannot slip through before the first one is answered."""
         account = account[:254]
@@ -52,7 +52,7 @@ class AttemptLimiter:
             if wait > 0:
                 minutes = math.ceil(wait / 60)
                 raise TooManyAttemptsError(
-                    f"Demasiados intentos con una contraseña incorrecta. Espera {minutes} "
+                    f"Demasiados intentos con {wrong}. Espera {minutes} "
                     f"{'minuto' if minutes == 1 else 'minutos'} e inténtalo de nuevo.",
                     retry_after=math.ceil(wait),
                 )

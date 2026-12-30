@@ -77,13 +77,13 @@ class Settings(BaseSettings):
     # Customer's name from the DNI or RUC in «Emitir» (Decolecta). Without a token it is typed.
     client_lookup_token: SecretStr = SecretStr("")
 
-    # Email / SMTP
-    smtp_host: str = "localhost"
-    smtp_port: int = 1025
-    smtp_user: str = ""
-    smtp_password: str = ""
+    # Codes by email to sign in or recover the password (Brevo). Without a key they stay off.
+    # `emails_from_email` must be a sender verified in Brevo.
+    brevo_api_key: SecretStr = SecretStr("")
     emails_from_email: str = "info@example.com"
     emails_from_name: str = "bria"
+    #: Where the emails take their images from.
+    web_url: str = "https://bria-web.vercel.app"
 
     @field_validator("cors_origins", "allowed_upload_mime_types", mode="before")
     @classmethod
