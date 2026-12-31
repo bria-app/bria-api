@@ -125,10 +125,11 @@ def receive_goods(
     products: ProductRepository = Depends(get_product_repository),
     movements: InventoryMovementRepository = Depends(get_movement_repository),
     create: Callable[[UUID, NewProduct], UUID] = Depends(get_product_creator),
+    costing: SqlInboundCosting = Depends(get_inbound_costing),
 ) -> list[ArrivedDTO]:
     """«Llegó mercadería»: adds units, and creates the products that are new."""
-    return ReceiveGoods(products, movements, create).execute(company_id, request.request_id, [
-        ArrivalLine(x.quantity, x.product_id or NewProduct(x.name.strip(), x.unit_price, x.barcode)) for x in request.lines
+    return ReceiveGoods(products, movements, create, costing).execute(company_id, request.request_id, [
+        ArrivalLine(x.quantity, x.product_id or NewProduct(x.name.strip(), x.unit_price, x.barcode), x.unit_cost) for x in request.lines
     ])
 
 

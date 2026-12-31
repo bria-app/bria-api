@@ -28,6 +28,8 @@ class ArrivalLineRequest(BaseModel):
     name: str = Field(default="", max_length=255)
     unit_price: Decimal = Field(default=Decimal("0"), ge=0, le=9_999_999, decimal_places=2)
     barcode: str | None = Field(default=None, max_length=64)
+    #: What each one cost her, all of it: without a factura there is no IGV to take back.
+    unit_cost: Decimal | None = Field(default=None, ge=0, le=9_999_999, decimal_places=2)
     quantity: int = Field(gt=0, le=99_999)
 
     @model_validator(mode="after")

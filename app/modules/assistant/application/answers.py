@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
-from typing import Protocol, TypeVar
+from typing import Literal, Protocol, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -70,6 +70,30 @@ class Arrived(BaseModel):
 
     subject: str = Field(default="", max_length=200)
     quantity: int | None = None
+    #: What she paid, as she said it: the sum per unit is made here, never by the AI.
+    paid: Decimal | None = None
+    paid_for: Literal["each", "dozen", "all"] = "each"
+    #: What she will sell each one for.
+    price: Decimal | None = None
+
+    @field_validator("paid", "price", mode="before")
+    @classmethod
+    def _money(cls, value: object) -> object:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 9_999_999
+        return Decimal(str(value)).quantize(Decimal("0.01"), ROUND_HALF_UP) or None if ok else None
+
+    @field_validator("paid_for", mode="before")
+    @classmethod
+    def _known(cls, value: object) -> object:
+        return value if value in ("each", "dozen", "all") else "each"
+
+    @property
+    def cost(self) -> Decimal | None:
+        """Per unit; None when it was not said, or when it was for all and nobody said how many."""
+        units = {"each": 1, "dozen": 12, "all": self.quantity}[self.paid_for]
+        if self.paid is None or not units:
+            return None
+        return (self.paid / units).quantize(Decimal("0.01"), ROUND_HALF_UP) or None
 
     @field_validator("quantity", mode="before")
     @classmethod
@@ -218,6 +242,9 @@ class ArrivalDTO(BaseModel):
 
     said: str
     quantity: int | None
+    #: What each one cost and will be sold for; empty when she did not say.
+    cost: str = ""
+    price: str = ""
     options: list[ProductOption]
 
 
@@ -492,7 +519,7 @@ class AskBria:
             return self._open(company_id, q, today)
         products = self._reader.stock(company_id) if came else []
         arrivals = [
-            ArrivalDTO(said=x.subject.strip(), quantity=x.quantity, options=[p.option() for p in find_named(x.subject, products)[:MAX_OPTIONS]])
+            ArrivalDTO(said=x.subject.strip(), quantity=x.quantity, cost=str(x.cost or ""), price=str(x.price or ""), options=[p.option() for p in find_named(x.subject, products)[:MAX_OPTIONS]])
             for x in came
         ]
         if not arrivals:
