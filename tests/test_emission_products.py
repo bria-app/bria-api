@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -16,6 +17,7 @@ from app.modules.emission.application.dictation import CurrentDraft, Heard, buil
 from app.modules.emission.application.products import ShopProduct
 from app.modules.emission.domain.enums import EmissionStatus
 from app.modules.emission.domain.ports import Activation, SunatAnswer
+from app.modules.emission.infrastructure.guard import get_guard
 from app.modules.emission.presentation.router import get_activation, get_sunat
 from app.modules.sales.infrastructure.persistence.models import SaleModel
 from tests.test_audit_fixes import client, db_factory  # noqa: F401
@@ -45,6 +47,7 @@ class Shop:
         overrides = app.main.app.dependency_overrides
         overrides[get_sunat] = lambda: self.sunat
         overrides[get_activation] = lambda: Activation("c", datetime.now(timezone.utc) + timedelta(days=9), "", self.live)
+        overrides[get_guard] = lambda: SimpleNamespace(check=lambda *_: None)  # the key has its own tests
         self.live = True
 
     def issue(self, quantity: str = "2", product: str | None = "", **more: Any) -> dict[str, Any]:

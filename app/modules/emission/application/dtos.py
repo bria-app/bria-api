@@ -94,6 +94,8 @@ class ActivationDTO(BaseModel):
     #: The name on every real comprobante, as SUNAT has it. Empty until the owner writes it.
     legal_name: str
     shop_name: str
+    #: Whether the key asked for each real comprobante was created.
+    has_pin: bool
     configured: bool
     live: bool
     certificate_name: str = ""
