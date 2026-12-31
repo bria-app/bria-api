@@ -87,6 +87,7 @@ def _shop(client: TestClient, suffix: str = "real", ruc: str = RUC) -> tuple[dic
 
 def _load(client: TestClient, headers: dict[str, str], url: str, p12: bytes | None = None, **changes: str) -> httpx.Response:
     _named(client, headers, url)
+    _pin(client, headers, url)
     return client.put(
         f"{url}/activation/credentials", headers=headers, data={**SECRETS, **changes},
         files={"certificate": ("c.p12", p12 or _p12(), "application/x-pkcs12")},
@@ -95,6 +96,10 @@ def _load(client: TestClient, headers: dict[str, str], url: str, p12: bytes | No
 
 def _switch(client: TestClient, headers: dict[str, str], url: str, live: bool = True, **changes: Any) -> httpx.Response:
     return client.put(f"{url}/activation/live", headers=headers, json={"live": live, "password": "secret123", "ruc": RUC, **changes})
+
+
+def _pin(client: TestClient, headers: dict[str, str], url: str, pin: str = "2580", password: str = "secret123") -> httpx.Response:
+    return client.put(f"{url}/activation/pin", headers=headers, json={"pin": pin, "password": password})
 
 
 def _named(client: TestClient, headers: dict[str, str], url: str, name: str = "MUÑOZ PEREZ ROSA", password: str = "secret123") -> httpx.Response:
@@ -109,7 +114,8 @@ def _live(client: TestClient) -> tuple[dict[str, str], str]:
     return headers, url
 
 
-REAL = {"environment": "produccion"}
+PIN = "2580"
+REAL = {"environment": "produccion", "pin": PIN}
 
 
 def test_from_test_mode_to_a_real_boleta_and_back(client: TestClient, net: FakeSunat) -> None:
@@ -251,13 +257,13 @@ def test_a_credit_note_undoes_the_whole_comprobante_once(
     headers, url = _live(client)
     d = client.post(url, headers=headers, json=_body(**REAL, **extra)).json()
     assert d["can_cancel"] is True
-    body = {"request_id": str(uuid4()), "reason": "06"}
+    body = {"request_id": str(uuid4()), "reason": "06", "pin": PIN}
     note = client.post(f"{url}/{d['id']}/cancel", headers=headers, json=body).json()
     assert (note["number"], note["corrects_number"], note["total"], note["status"]) == (series, d["number"], d["total"], "aceptado")
     assert client.post(f"{url}/{d['id']}/cancel", headers=headers, json=body).json()["id"] == note["id"]  # double tap
-    again = client.post(f"{url}/{d['id']}/cancel", headers=headers, json={"request_id": str(uuid4())})
+    again = client.post(f"{url}/{d['id']}/cancel", headers=headers, json={"request_id": str(uuid4()), "pin": PIN})
     assert series in again.json()["message"]
-    assert client.post(f"{url}/{note['id']}/cancel", headers=headers, json={"request_id": str(uuid4())}).status_code in (400, 422)
+    assert client.post(f"{url}/{note['id']}/cancel", headers=headers, json={"request_id": str(uuid4()), "pin": PIN}).status_code in (400, 422)
     listed = {x["number"]: x for x in client.get(url, headers=headers).json()}
     assert (listed[d["number"]]["cancelled_by"], listed[d["number"]]["can_cancel"]) == (series, False)
 
@@ -274,11 +280,11 @@ def test_a_rejected_note_undoes_nothing_and_a_pending_document_cannot_be_undone(
     headers, url = _live(client)
     d = client.post(url, headers=headers, json=_body(**REAL)).json()
     net.bill = _cdr("2335")
-    assert client.post(f"{url}/{d['id']}/cancel", headers=headers, json={"request_id": str(uuid4())}).json()["status"] == "rechazado"
+    assert client.post(f"{url}/{d['id']}/cancel", headers=headers, json={"request_id": str(uuid4()), "pin": PIN}).json()["status"] == "rechazado"
     assert next(x for x in client.get(url, headers=headers).json() if x["id"] == d["id"])["can_cancel"] is True
     net.bill = None
     pending = client.post(url, headers=headers, json=_body(**REAL)).json()
-    assert client.post(f"{url}/{pending['id']}/cancel", headers=headers, json={"request_id": str(uuid4())}).status_code in (400, 422)
+    assert client.post(f"{url}/{pending['id']}/cancel", headers=headers, json={"request_id": str(uuid4()), "pin": PIN}).status_code in (400, 422)
 
 
 def test_pending_real_ones_are_sent_again_by_themselves(

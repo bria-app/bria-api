@@ -17,6 +17,8 @@ class CompanyModel(Base, UUIDMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     #: As it is registered in SUNAT (a person's full name, or the company's). Empty until the owner writes it.
     legal_name: Mapped[str] = mapped_column(String(255), default="", server_default="", nullable=False)
+    #: Asked for each real comprobante (see emission.infrastructure.guard). Only its hash.
+    issue_pin_hash: Mapped[str] = mapped_column(String(100), default="", server_default="", nullable=False)
     tax_id: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
     business_type: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     address: Mapped[str] = mapped_column(String(255), default="", nullable=False)

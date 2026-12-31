@@ -20,6 +20,8 @@ from app.modules.emission.domain.enums import Environment
 from app.modules.emission.domain.ports import Credentials
 from app.modules.emission.infrastructure import vault
 from app.modules.emission.infrastructure.certificate import read_certificate
+from app.modules.emission.infrastructure.guard import PinGuard, get_guard
+from app.modules.emission.infrastructure.notices import Notices, get_notices
 from app.modules.emission.infrastructure.persistence.repositories import SqlCredentialRepository, SqlDocumentRepository
 from app.modules.emission.infrastructure.sunat import production
 from app.shared.domain.errors import ConflictError, ValidationError
@@ -56,7 +58,10 @@ class _Owner:
         users: UserRepository = Depends(get_user_repository),
         attempts: AttemptLimiter = Depends(get_password_attempts),
         ip: str = Depends(get_client_ip),
+        guard: PinGuard = Depends(get_guard),
+        notices: Notices = Depends(get_notices),
     ) -> None:
+        self.guard, self._notices = guard, notices
         self.company_id, self.user, self._users, self._attempts, self._ip = company_id, user, users, attempts, ip
         self.credentials = SqlCredentialRepository(db)
         self.documents = SqlDocumentRepository(db)
@@ -73,7 +78,8 @@ class _Owner:
         found = self.credentials.activation(self.company_id)
         return ActivationDTO(
             unavailable=_unavailable() or issuer_problem(self.issuer), ruc=self.issuer.ruc,
-            legal_name=self.documents.legal_name(self.company_id), shop_name=self._shop_name(), configured=found is not None,
+            legal_name=self.documents.legal_name(self.company_id), shop_name=self._shop_name(),
+            has_pin=self.guard.is_set(self.company_id), configured=found is not None,
             live=bool(found and found.live), certificate_name=found.certificate_name if found else "",
             certificate_expires_at=found.certificate_expires_at if found else None,
             sol_user_hint=found.sol_user_hint if found else "",
@@ -84,6 +90,9 @@ class _Owner:
             clash=self.documents.clash(self.company_id, REAL),
             last_backup_at=backup.last_copy(),
         )
+
+    def tell(self, what: str) -> None:
+        self._notices.changed(self.company_id, self.user.user_id, what)
 
     def _shop_name(self) -> str:
         issuer = self.documents.issuer(self.company_id)
@@ -122,6 +131,7 @@ def save_credentials(
     owner.credentials.save(
         Credentials(owner.company_id, user, sol_password.get_secret_value(), read.key_pem, read.pem), read.name, read.expires_at
     )
+    owner.tell("Se cargó un certificado en bria")
     return owner.state()
 
 
@@ -137,6 +147,20 @@ def save_legal_name(request: LegalNameRequest, owner: _Owner = Depends()) -> Act
     if len(request.legal_name) < 3:
         raise ValidationError(message="Escribe el nombre completo o la razón social, tal como figura en SUNAT.")
     owner.documents.save_legal_name(owner.company_id, request.legal_name)
+    return owner.state()
+
+
+class PinRequest(BaseModel):
+    pin: SecretStr
+    password: SecretStr
+
+
+@router.put("/pin", response_model=ActivationDTO)
+def save_pin(request: PinRequest, owner: _Owner = Depends()) -> ActivationDTO:
+    """The short key asked for each real comprobante."""
+    owner.confirm(request.password)
+    owner.guard.save(owner.company_id, request.pin.get_secret_value())
+    owner.tell("Se cambió la clave de emisión")
     return owner.state()
 
 
@@ -158,6 +182,8 @@ def set_live(request: LiveRequest, owner: _Owner = Depends()) -> ActivationDTO:
             raise ConflictError(message="Primero carga el certificado y el usuario de SUNAT.")
         if not owner.documents.legal_name(owner.company_id):
             raise ConflictError(message="Primero escribe el nombre o razón social que figura en SUNAT.")
+        if not owner.guard.is_set(owner.company_id):
+            raise ConflictError(message="Primero crea la clave de emisión.")
         if found.expired:
             raise ConflictError(message="El certificado digital venció. Carga uno nuevo.")
         if request.ruc.strip() != owner.issuer.ruc:
@@ -166,6 +192,7 @@ def set_live(request: LiveRequest, owner: _Owner = Depends()) -> ActivationDTO:
         if problem:
             raise ConflictError(message=problem)
     owner.credentials.set_live(owner.company_id, request.live)
+    owner.tell("Se encendió la emisión real" if request.live else "Se apagó la emisión real")
     return owner.state()
 
 

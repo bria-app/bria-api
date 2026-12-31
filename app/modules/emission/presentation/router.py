@@ -9,7 +9,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Path, Query, Response, UploadFile
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, SecretStr
 from pydantic import ValidationError as InvalidBody
 from sqlalchemy.orm import Session
 
@@ -38,6 +38,8 @@ from app.modules.emission.domain.enums import CancelReason, Environment
 from app.modules.emission.domain.ports import Activation, SunatGateway
 from app.modules.emission.infrastructure import decolecta
 from app.modules.emission.infrastructure.gemini import GeminiInterpreter, is_configured
+from app.modules.emission.infrastructure.guard import PinGuard, get_guard
+from app.modules.emission.infrastructure.notices import Notices, get_notices
 from app.modules.emission.infrastructure.pdf import render_pdf
 from app.modules.emission.infrastructure.persistence.repositories import SqlCredentialRepository, SqlDocumentRepository
 from app.modules.emission.infrastructure.retry import gateway
@@ -85,6 +87,8 @@ class IssueRequest(BaseModel):
     environment: Environment = Environment.BETA
     #: Optional: only to close the day.
     payment_method: PaymentMethod | None = None
+    #: The short key, only for a real one.
+    pin: SecretStr = SecretStr("")
 
 
 class PaymentRequest(BaseModel):
@@ -94,6 +98,7 @@ class PaymentRequest(BaseModel):
 class CancelRequest(BaseModel):
     request_id: UUID
     reason: CancelReason = CancelReason.CANCELLED
+    pin: SecretStr = SecretStr("")
 
 
 def get_documents(db: Session = Depends(get_db, scope="function")) -> SqlDocumentRepository:
@@ -161,13 +166,19 @@ def list_documents(
 def issue_document(
     company_id: UUID,
     request: IssueRequest,
-    _: AuthenticatedUser = Depends(require_company_access),
+    user: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
     sunat: SunatGateway = Depends(get_sunat),
     shop: SqlShop = Depends(get_shop),
     activation: Activation | None = Depends(get_activation),
+    guard: PinGuard = Depends(get_guard),
+    notices: Notices = Depends(get_notices),
 ) -> ElectronicDocumentDTO:
-    return IssueDocument(documents, sunat, shop, activation).execute(
+    # With real issuing on, a request that says «beta» is refused below: nothing real skips the key.
+    if request.environment == Environment.PRODUCTION and activation and activation.live:
+        guard.check(company_id, request.pin.get_secret_value())
+    known = documents.by_request(company_id, request.request_id) is not None
+    issued = IssueDocument(documents, sunat, shop, activation).execute(
         company_id,
         expected=request.environment,
         request_id=request.request_id,
@@ -181,6 +192,9 @@ def issue_document(
         ],
         payment_method=request.payment_method or "",
     )
+    if not known:
+        notices.issued(company_id, user.user_id, issued)
+    return issued
 
 
 @router.post("/dictation", response_model=DictationDTO, dependencies=[can_issue])
@@ -238,15 +252,23 @@ def cancel_document(
     company_id: UUID,
     document_id: UUID,
     request: CancelRequest,
-    _: AuthenticatedUser = Depends(require_company_access),
+    user: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
     sunat: SunatGateway = Depends(get_sunat),
     shop: SqlShop = Depends(get_shop),
+    guard: PinGuard = Depends(get_guard),
+    notices: Notices = Depends(get_notices),
 ) -> ElectronicDocumentDTO:
     """Returns the credit note."""
-    return CancelDocument(documents, sunat, shop).execute(
+    if GetDocument(documents).execute(company_id, document_id).environment == Environment.PRODUCTION:
+        guard.check(company_id, request.pin.get_secret_value())
+    known = documents.by_request(company_id, request.request_id) is not None
+    note = CancelDocument(documents, sunat, shop).execute(
         company_id, document_id, request_id=request.request_id, reason=request.reason
     )
+    if not known:
+        notices.issued(company_id, user.user_id, note)
+    return note
 
 
 @router.get("/backup", dependencies=[can_issue])
