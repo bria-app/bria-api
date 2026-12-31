@@ -30,6 +30,7 @@ class ElectronicDocumentModel(Base, UUIDMixin, TimestampMixin):
     correlativo: Mapped[int] = mapped_column(Integer, nullable=False)
     issuer_ruc: Mapped[str] = mapped_column(String(11), nullable=False)
     issuer_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    issuer_trade_name: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     issuer_address: Mapped[str] = mapped_column(String(255), nullable=False)
     client_doc_type: Mapped[str] = mapped_column(String(10), nullable=False)
     client_doc_number: Mapped[str] = mapped_column(String(11), nullable=False)

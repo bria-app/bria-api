@@ -1,16 +1,18 @@
 """Switching a company from test mode to real issuing. Only its owner, and with their password."""
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import AfterValidator, BaseModel, Field, SecretStr
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.modules.auth.application.attempts import AttemptLimiter
 from app.modules.auth.presentation.dependencies import get_client_ip, get_password_attempts, get_user_repository
 from app.modules.companies.domain.repositories import UserRepository
+from app.modules.emission.application.dictation import one_line
 from app.modules.emission.application.dtos import ActivationDTO, SeriesDTO
 from app.modules.emission.application.use_cases import issuer_problem
 from app.modules.emission.domain.entities import SERIES
@@ -70,7 +72,8 @@ class _Owner:
     def state(self) -> ActivationDTO:
         found = self.credentials.activation(self.company_id)
         return ActivationDTO(
-            unavailable=_unavailable() or issuer_problem(self.issuer), ruc=self.issuer.ruc, configured=found is not None,
+            unavailable=_unavailable() or issuer_problem(self.issuer), ruc=self.issuer.ruc,
+            legal_name=self.documents.legal_name(self.company_id), shop_name=self._shop_name(), configured=found is not None,
             live=bool(found and found.live), certificate_name=found.certificate_name if found else "",
             certificate_expires_at=found.certificate_expires_at if found else None,
             sol_user_hint=found.sol_user_hint if found else "",
@@ -81,6 +84,10 @@ class _Owner:
             clash=self.documents.clash(self.company_id, REAL),
             last_backup_at=backup.last_copy(),
         )
+
+    def _shop_name(self) -> str:
+        issuer = self.documents.issuer(self.company_id)
+        return issuer.trade_name or issuer.name
 
     def require_available(self) -> None:
         problem = _unavailable() or issuer_problem(self.issuer)
@@ -118,6 +125,21 @@ def save_credentials(
     return owner.state()
 
 
+class LegalNameRequest(BaseModel):
+    legal_name: Annotated[str, Field(max_length=250), AfterValidator(one_line)]
+    password: SecretStr
+
+
+@router.put("/legal-name", response_model=ActivationDTO)
+def save_legal_name(request: LegalNameRequest, owner: _Owner = Depends()) -> ActivationDTO:
+    """Only for the comprobantes issued from now on."""
+    owner.confirm(request.password)
+    if len(request.legal_name) < 3:
+        raise ValidationError(message="Escribe el nombre completo o la razón social, tal como figura en SUNAT.")
+    owner.documents.save_legal_name(owner.company_id, request.legal_name)
+    return owner.state()
+
+
 class LiveRequest(BaseModel):
     live: bool
     password: SecretStr
@@ -134,6 +156,8 @@ def set_live(request: LiveRequest, owner: _Owner = Depends()) -> ActivationDTO:
         credentials = owner.credentials.credentials(owner.company_id)
         if found is None or credentials is None:
             raise ConflictError(message="Primero carga el certificado y el usuario de SUNAT.")
+        if not owner.documents.legal_name(owner.company_id):
+            raise ConflictError(message="Primero escribe el nombre o razón social que figura en SUNAT.")
         if found.expired:
             raise ConflictError(message="El certificado digital venció. Carga uno nuevo.")
         if request.ruc.strip() != owner.issuer.ruc:

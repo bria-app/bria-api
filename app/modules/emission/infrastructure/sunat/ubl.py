@@ -42,6 +42,7 @@ def _line(number: int, line: EmissionLine, note: bool) -> str:
 def build_xml(d: ElectronicDocument) -> str:
     issued = d.issued_at.astimezone(LIMA)
     ruc, name = d.issuer.ruc, escape(d.issuer.name)
+    trade = f"<cac:PartyName><cbc:Name>{escape(d.issuer.trade_name)}</cbc:Name></cac:PartyName>" if d.issuer.trade_name else ""
     payment = (
         "<cac:PaymentTerms><cbc:ID>FormaPago</cbc:ID><cbc:PaymentMeansID>Contado</cbc:PaymentMeansID></cac:PaymentTerms>"
         if d.document_type == DocumentType.FACTURA and not d.corrects else ""
@@ -72,7 +73,7 @@ xmlns:ext="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponent
 {reference}<cac:Signature><cbc:ID>{ruc}</cbc:ID><cac:SignatoryParty><cac:PartyIdentification><cbc:ID>{ruc}</cbc:ID></cac:PartyIdentification>
 <cac:PartyName><cbc:Name>{name}</cbc:Name></cac:PartyName></cac:SignatoryParty><cac:DigitalSignatureAttachment><cac:ExternalReference>
 <cbc:URI>#firma</cbc:URI></cac:ExternalReference></cac:DigitalSignatureAttachment></cac:Signature>
-<cac:AccountingSupplierParty><cac:Party><cac:PartyIdentification><cbc:ID schemeID="6">{ruc}</cbc:ID></cac:PartyIdentification>
+<cac:AccountingSupplierParty><cac:Party><cac:PartyIdentification><cbc:ID schemeID="6">{ruc}</cbc:ID></cac:PartyIdentification>{trade}
 <cac:PartyLegalEntity><cbc:RegistrationName>{name}</cbc:RegistrationName><cac:RegistrationAddress><cbc:AddressTypeCode>0000</cbc:AddressTypeCode>
 </cac:RegistrationAddress></cac:PartyLegalEntity></cac:Party></cac:AccountingSupplierParty>
 <cac:AccountingCustomerParty><cac:Party><cac:PartyIdentification><cbc:ID schemeID="{CLIENT_DOC_CODE[d.client_doc_type]}">{d.client_doc_number or "-"}</cbc:ID></cac:PartyIdentification>

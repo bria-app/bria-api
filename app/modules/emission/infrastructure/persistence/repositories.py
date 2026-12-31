@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.companies.infrastructure.persistence.models import CompanyModel
@@ -25,7 +25,7 @@ def _to_entity(m: Model) -> ElectronicDocument:
     return ElectronicDocument(
         id=m.id, company_id=m.company_id, request_id=m.request_id, environment=Environment(m.environment),
         document_type=DocumentType(m.document_type), series=m.series, correlativo=m.correlativo,
-        issuer=Issuer(m.issuer_ruc, m.issuer_name, m.issuer_address),
+        issuer=Issuer(m.issuer_ruc, m.issuer_name, m.issuer_address, m.issuer_trade_name),
         client_doc_type=ClientDocType(m.client_doc_type), client_doc_number=m.client_doc_number,
         client_name=m.client_name, client_address=m.client_address,
         lines=[
@@ -65,7 +65,18 @@ class SqlDocumentRepository:
         company = self._session.execute(query.with_for_update() if lock else query).scalar_one_or_none()
         if company is None:
             raise NotFoundError(message="No encontramos tu empresa.")
-        return Issuer(company.tax_id.strip()[:11], company.name.strip(), (company.address or "").strip())
+        shop, legal = company.name.strip(), company.legal_name.strip()
+        return Issuer(
+            company.tax_id.strip()[:11], legal or shop, (company.address or "").strip(),
+            trade_name=shop if legal and legal.casefold() != shop.casefold() else "",
+        )
+
+    def legal_name(self, company_id: UUID) -> str:
+        return self._session.execute(select(CompanyModel.legal_name).where(CompanyModel.id == company_id)).scalar_one()
+
+    def save_legal_name(self, company_id: UUID, name: str) -> None:
+        self._session.execute(update(CompanyModel).where(CompanyModel.id == company_id).values(legal_name=name))
+        self._session.flush()
 
     def lock_issuer(self, company_id: UUID) -> Issuer:
         return self._issuer(company_id, lock=True)
@@ -147,6 +158,7 @@ class SqlDocumentRepository:
             id=d.id, company_id=d.company_id, request_id=d.request_id, environment=d.environment.value,
             document_type=d.document_type.value, series=d.series, correlativo=d.correlativo,
             issuer_ruc=d.issuer.ruc, issuer_name=d.issuer.name, issuer_address=d.issuer.address,
+            issuer_trade_name=d.issuer.trade_name,
             client_doc_type=d.client_doc_type.value, client_doc_number=d.client_doc_number,
             client_name=d.client_name, client_address=d.client_address,
             lines=[
