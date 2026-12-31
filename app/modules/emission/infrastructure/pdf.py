@@ -80,7 +80,9 @@ def _draw(t: _Ticket, d: ElectronicDocument) -> None:
     if test:
         t.text("*** PRUEBA - SIN VALOR ***", 11, BOLD, center=True)
         t.rule()
-    t.text(d.issuer.name, 11, BOLD, center=True)
+    t.text(d.issuer.trade_name or d.issuer.name, 11, BOLD, center=True)
+    if d.issuer.trade_name:
+        t.text(d.issuer.name, 9, center=True)
     t.text(f"RUC {d.issuer.ruc}", 9, center=True)
     if d.issuer.address:
         t.text(d.issuer.address, center=True)

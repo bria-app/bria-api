@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 from lxml import etree
 from pydantic import SecretStr
 from signxml.verifier import SignatureConfiguration, XMLVerifier
-from sqlalchemy import update
+from sqlalchemy import text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.main  # noqa: F401
@@ -86,6 +86,7 @@ def _shop(client: TestClient, suffix: str = "real", ruc: str = RUC) -> tuple[dic
 
 
 def _load(client: TestClient, headers: dict[str, str], url: str, p12: bytes | None = None, **changes: str) -> httpx.Response:
+    _named(client, headers, url)
     return client.put(
         f"{url}/activation/credentials", headers=headers, data={**SECRETS, **changes},
         files={"certificate": ("c.p12", p12 or _p12(), "application/x-pkcs12")},
@@ -94,6 +95,10 @@ def _load(client: TestClient, headers: dict[str, str], url: str, p12: bytes | No
 
 def _switch(client: TestClient, headers: dict[str, str], url: str, live: bool = True, **changes: Any) -> httpx.Response:
     return client.put(f"{url}/activation/live", headers=headers, json={"live": live, "password": "secret123", "ruc": RUC, **changes})
+
+
+def _named(client: TestClient, headers: dict[str, str], url: str, name: str = "MUÑOZ PEREZ ROSA", password: str = "secret123") -> httpx.Response:
+    return client.put(f"{url}/activation/legal-name", headers=headers, json={"legal_name": name, "password": password})
 
 
 def _live(client: TestClient) -> tuple[dict[str, str], str]:
@@ -349,3 +354,35 @@ def test_a_number_sunat_already_had_stops_everything_until_the_owner_checks(clie
     assert _number(client, headers, url, 7, series="B001").status_code == 422
     assert _number(client, headers, url, 7).json()["clash"] == ""
     assert client.post(url, headers=headers, json=_body(**REAL)).json()["number"] == "BR01-8"
+
+
+NAMES = {"cac": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2", "cbc": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"}
+
+
+def test_the_issuer_goes_by_the_name_sunat_has(client: TestClient, net: FakeSunat, db_factory: sessionmaker[Session]) -> None:
+    headers, url = _shop(client)
+    shop = client.get(f"{url}/activation", headers=headers).json()["shop_name"]
+
+    def issuer(document: dict[str, Any]) -> tuple[str | None, str | None]:
+        party = etree.fromstring(client.get(f"{url}/{document['id']}/xml", headers=headers).content).find(".//cac:AccountingSupplierParty/cac:Party", NAMES)
+        assert party is not None
+        return party.findtext("cac:PartyLegalEntity/cbc:RegistrationName", None, NAMES), party.findtext("cac:PartyName/cbc:Name", None, NAMES)
+
+    before = client.post(url, headers=headers, json=_body()).json()
+    assert issuer(before) == (shop, None)
+    _load(client, headers, url)
+    assert _named(client, headers, url, password="mala").status_code == 422 and _named(client, headers, url, name=" \n ").status_code == 422
+    with db_factory() as db:
+        db.execute(text("UPDATE companies SET legal_name = ''"))
+        db.commit()
+    res = _switch(client, headers, url)
+    assert res.status_code == 409 and "figura en SUNAT" in res.json()["message"]
+    state = _named(client, headers, url, name="  MUÑOZ &  PEREZ\nROSA ").json()
+    assert (state["legal_name"], state["shop_name"]) == ("MUÑOZ & PEREZ ROSA", shop)
+    assert _switch(client, headers, url).status_code == 200
+    real = client.post(url, headers=headers, json=_body(**REAL)).json()
+    assert issuer(real) == ("MUÑOZ & PEREZ ROSA", shop)
+    assert issuer(before) == (shop, None)  # what was issued does not change
+    assert client.get(f"{url}/{real['id']}/pdf", headers=headers).status_code == 200
+    _named(client, headers, url, name=shop.upper())
+    assert issuer(client.post(url, headers=headers, json=_body(request_id=str(uuid4()), **REAL)).json()) == (shop.upper(), None)

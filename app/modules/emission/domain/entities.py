@@ -73,8 +73,11 @@ class Issuer:
     """The company's data at the moment of issuing; later edits never change old comprobantes."""
 
     ruc: str
+    #: The one registered in SUNAT for that RUC; until it is written, the shop's.
     name: str
     address: str
+    #: What customers know the shop by, when it is another one.
+    trade_name: str = ""
 
 
 @dataclass(frozen=True)

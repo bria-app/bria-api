@@ -91,6 +91,9 @@ class ActivationDTO(BaseModel):
     #: Whether this server can issue for real, or why not.
     unavailable: str | None
     ruc: str
+    #: The name on every real comprobante, as SUNAT has it. Empty until the owner writes it.
+    legal_name: str
+    shop_name: str
     configured: bool
     live: bool
     certificate_name: str = ""
