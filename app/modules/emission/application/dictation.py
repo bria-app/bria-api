@@ -18,6 +18,7 @@ from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 from app.modules.emission.application.products import ProductOption, ShopProduct, options_for
 from app.modules.invoicing.domain.enums import DocumentType
 from app.modules.invoicing.domain.services import is_valid_dni, is_valid_ruc
+from app.modules.sales.domain.enums import PaymentMethod
 from app.shared.domain.errors import ConflictError
 from app.shared.domain.text_search import words
 
@@ -49,6 +50,7 @@ class CurrentDraft(BaseModel):
     client_name: str = Field(default="", max_length=250)
     client_address: str = Field(default="", max_length=250)
     client_phone: str = Field(default="", max_length=15)
+    payment: str = Field(default="", max_length=15)
     lines: list[CurrentLine] = Field(default_factory=list, max_length=50)
 
 
@@ -84,6 +86,11 @@ def _number(value: object) -> Decimal | None:
     return number if number.is_finite() and 0 < number <= 9_999_999 else None
 
 
+def _payment(value: object) -> str:
+    """One of the ways the till knows, or nothing."""
+    return value if isinstance(value, str) and value in set(PaymentMethod) else ""
+
+
 Text = Annotated[str, BeforeValidator(one_line)]
 Number = Annotated[Decimal | None, BeforeValidator(_number)]
 
@@ -102,6 +109,7 @@ class Heard(BaseModel):
     client_name: Text = ""
     client_address: Text = ""
     client_phone: Text = ""
+    payment: Annotated[str, BeforeValidator(_payment)] = ""
     lines: list[HeardLine] = Field(default_factory=list)
     doubts: list[Text] = Field(default_factory=list)
     intent: Literal["sale", "other"] = "sale"
@@ -139,6 +147,8 @@ class DictationDTO(BaseModel):
     client_phone: str
     lines: list[DraftLineDTO]
     doubts: list[str]
+    #: How she was paid; empty when she did not say.
+    payment: str = ""
     #: Not a sale: she asked for something else («llévame al inicio»). The rest is empty.
     other: bool = False
 
@@ -293,6 +303,7 @@ def build_draft(
         client_phone=phone,
         lines=lines[:MAX_LINES],
         doubts=doubts[:MAX_DOUBTS],
+        payment=heard.payment,
     )
 
 

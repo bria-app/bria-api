@@ -38,6 +38,7 @@ def _to_entity(m: Model) -> ElectronicDocument:
         sunat_code=m.sunat_code, sunat_message=m.sunat_message, xml=m.xml, xml_hash=m.xml_hash, cdr=m.cdr,
         corrects=Correction(m.corrects_id, m.corrects_number or "", CancelReason(m.corrects_reason or "01"))
         if m.corrects_id else None,
+        payment_method=m.payment_method,
     )
 
 
@@ -159,6 +160,7 @@ class SqlDocumentRepository:
             corrects_id=d.corrects.document_id if d.corrects else None,
             corrects_number=d.corrects.number if d.corrects else None,
             corrects_reason=d.corrects.reason.value if d.corrects else None,
+            payment_method=d.payment_method,
         ))
         self._session.flush()
 
@@ -167,6 +169,12 @@ class SqlDocumentRepository:
         assert model is not None
         model.status, model.sunat_code = d.status.value, d.sunat_code[:10]
         model.sunat_message, model.cdr = d.sunat_message[:1000], d.cdr
+        self._session.flush()
+
+    def save_payment(self, d: ElectronicDocument) -> None:
+        model = self._session.get(Model, d.id)
+        assert model is not None
+        model.payment_method = d.payment_method
         self._session.flush()
 
     def commit(self) -> None:

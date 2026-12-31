@@ -43,6 +43,7 @@ class ElectronicDocumentDTO(BaseModel):
     corrects_number: str
     cancelled_by: str
     can_cancel: bool
+    payment_method: str = ""
 
     @classmethod
     def from_entity(cls, d: ElectronicDocument) -> ElectronicDocumentDTO:
@@ -59,6 +60,7 @@ class ElectronicDocumentDTO(BaseModel):
             share_token=d.share_token if d.status == EmissionStatus.ACEPTADO else "",
             corrects_number=d.corrects.number if d.corrects else "", cancelled_by=d.cancelled_by,
             can_cancel=d.status == EmissionStatus.ACEPTADO and not d.corrects and not d.cancelled_by,
+            payment_method=d.payment_method,
         )
 
 

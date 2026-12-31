@@ -56,6 +56,7 @@ class Screen(StrEnum):
     PURCHASES = "purchases"
     NEW_PURCHASE = "new_purchase"
     ARRIVAL = "arrival"
+    CLOSING = "closing"
     INVENTORY = "inventory"
     SUPPLIERS = "suppliers"
     FORECAST = "forecast"
@@ -341,7 +342,7 @@ SCREENS = {
     Screen.HOME: Link(label="Hoy", href="/dashboard"), Screen.TILL: Link(label="Caja", href="/sales/new"),
     Screen.SALES: Link(label="Ventas", href="/sales"), Screen.ISSUE: Link(label="Emitir", href="/emitir"),
     Screen.PURCHASES: Link(label="Compras", href="/purchases"), Screen.NEW_PURCHASE: Link(label="Nueva compra", href="/purchases/new"),
-    Screen.ARRIVAL: Link(label="Llegó mercadería", href="/inventory/llego"),
+    Screen.ARRIVAL: Link(label="Llegó mercadería", href="/inventory/llego"), Screen.CLOSING: Link(label="Cierre del día", href="/cierre"),
     Screen.INVENTORY: Link(label="Inventario", href="/inventory"), Screen.SUPPLIERS: Link(label="Proveedores", href="/suppliers"),
     Screen.FORECAST: Link(label="Pronóstico", href="/forecasting"), Screen.REPORTS: Link(label="Reportes", href="/reports"),
     Screen.NOTICES: Link(label="Avisos", href="/notifications"), Screen.SETTINGS: Link(label="Configuración", href="/settings"),
