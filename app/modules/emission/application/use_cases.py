@@ -137,6 +137,7 @@ class IssueDocument:
         client_name: str,
         client_address: str,
         lines: list[EmissionLine],
+        payment_method: str = "",
     ) -> ElectronicDocumentDTO:
         issuer = self._documents.lock_issuer(company_id)
         # The same request again (double tap, or the phone lost the answer): never a second one.
@@ -170,13 +171,26 @@ class IssueDocument:
             client_name=client_name, client_address=client_address, lines=lines,
             subtotal=subtotal, igv=igv, total=total, issued_at=datetime.now(timezone.utc),
             share_token=secrets.token_urlsafe(24),
-            sunat_message="Todavía no se envía a SUNAT.",
+            sunat_message="Todavía no se envía a SUNAT.", payment_method=payment_method,
         )
         document.xml, document.xml_hash = self._sunat.sign(document)
         self._documents.add(document)
         self._shop.sell(document)
         self._documents.commit()  # numbered and saved before anything leaves; also frees the lock
         return _deliver(document, self._documents, self._sunat, self._shop)
+
+
+class SetPayment:
+    """How she was paid, said afterwards. The comprobante itself does not change."""
+
+    def __init__(self, documents: DocumentRepository) -> None:
+        self._documents = documents
+
+    def execute(self, company_id: UUID, document_id: UUID, payment_method: str) -> ElectronicDocumentDTO:
+        document = GetDocument(self._documents).execute(company_id, document_id)
+        document.payment_method = payment_method
+        self._documents.save_payment(document)
+        return ElectronicDocumentDTO.from_entity(document)
 
 
 class ResendDocument:

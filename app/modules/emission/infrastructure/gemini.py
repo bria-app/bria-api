@@ -47,6 +47,7 @@ Campos:
     «each»: dijo que es de cada uno («a 90», «a 90 cada uno», «90 la unidad», «cada uno a 90»), o es un solo producto.
     «total»: dijo que es por todos («los dos por 250», «250 los dos», «250 por ambos», «de ambos es 250», «por todo 180», «en total 180»).
     «unclear»: son varios y solo dijo el monto («dos pantalones 250», «dos camisas en 290»). No adivines.
+- payment: cómo le pagaron, si lo dice («pagó con yape», «en efectivo», «con tarjeta», «me transfirió»); si no, «unsaid».
 - intent: «other» SOLO si no dicta ni corrige una venta y pide otra cosa: ir a otra pantalla («llévame al inicio») o saber algo («cuánto vendí hoy»).
   En cualquier otro caso, «sale».
 - doubts: preguntas cortas en español SOLO si una palabra o cifra se oyó mal. No preguntes por datos que no mencionó ni por amount_is.
@@ -101,10 +102,11 @@ SCHEMA: dict[str, Any] = {
         },
         "doubts": {"type": "array", "items": _STRING},
         "intent": {"type": "string", "enum": ["sale", "other"]},
+        "payment": {"type": "string", "enum": ["efectivo", "yape", "plin", "tarjeta", "transferencia", "unsaid"]},
     },
     "required": [
         "transcript", "document_type", "client_doc_number", "client_name", "client_address", "client_phone", "lines",
-        "doubts", "intent",
+        "doubts", "intent", "payment",
     ],
 }
 

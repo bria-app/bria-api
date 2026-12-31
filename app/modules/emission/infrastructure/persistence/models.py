@@ -51,6 +51,7 @@ class ElectronicDocumentModel(Base, UUIDMixin, TimestampMixin):
     corrects_id: Mapped[UUID | None] = mapped_column(index=True, nullable=True)
     corrects_number: Mapped[str | None] = mapped_column(String(15), nullable=True)
     corrects_reason: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    payment_method: Mapped[str] = mapped_column(String(15), nullable=False, default="", server_default="")
 
 
 class EmissionCounterModel(Base, UUIDMixin, TimestampMixin):

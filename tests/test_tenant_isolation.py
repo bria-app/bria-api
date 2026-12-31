@@ -74,6 +74,7 @@ CASES: list[Case] = [
     # emission («Emitir»)
     Case("POST", "/electronic-documents/{document_id}/send", check="/electronic-documents/{document_id}/xml"),
     Case("POST", "/electronic-documents/{document_id}/cancel", body={"request_id": "00000000-0000-4000-8000-000000000001"}),
+    Case("PUT", "/electronic-documents/{document_id}/payment", body={"payment_method": "yape"}),
     Case("GET", "/electronic-documents/{document_id}/pdf"),
     Case("GET", "/electronic-documents/{document_id}/xml"),
     # custom fields
@@ -139,6 +140,8 @@ EXCLUDED = {
     "/api/v1/companies/{company_id}/preferences/{key}",
     # A DNI or RUC to look up outside, not a record of any company.
     "/api/v1/companies/{company_id}/electronic-documents/clients/{number}",
+    # A date, not an id: only the company in the path decides (see test_day_closing).
+    "/api/v1/companies/{company_id}/day-closing/{day}",
     "/api/v1/companies/{company_id}/purchases/documents/{document_id}",
 }
 

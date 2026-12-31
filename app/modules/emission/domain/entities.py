@@ -117,6 +117,8 @@ class ElectronicDocument:
     corrects: Correction | None = None
     #: Number of the credit note that undid this one (accepted, or on its way), or empty.
     cancelled_by: str = ""
+    #: How she was paid, for closing the day. Empty: nobody said. It is not part of the comprobante.
+    payment_method: str = ""
 
     @property
     def number(self) -> str:

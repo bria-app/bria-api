@@ -15,6 +15,7 @@ from app.shared.infrastructure.database import Base
 # IMPORTANT: as business modules add ORM models, import them here (or from a single
 # aggregator module) so they register on Base.metadata and autogenerate can see them.
 from app.modules.auth.infrastructure.persistence import models as _auth_models  # noqa: E402, F401
+from app.modules.closing.infrastructure import models as _closing_models  # noqa: E402, F401
 from app.modules.companies.infrastructure.persistence import models as _companies_models  # noqa: E402, F401
 from app.modules.products.infrastructure.persistence import models as _products_models  # noqa: E402, F401
 from app.modules.sales.infrastructure.persistence import models as _sales_models  # noqa: E402, F401

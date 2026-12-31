@@ -31,6 +31,7 @@ from app.modules.emission.application.use_cases import (
     IssueDocument,
     ListDocuments,
     ResendDocument,
+    SetPayment,
 )
 from app.modules.emission.domain.entities import EmissionLine
 from app.modules.emission.domain.enums import CancelReason, Environment
@@ -43,6 +44,7 @@ from app.modules.emission.infrastructure.retry import gateway
 from app.modules.emission.infrastructure.shop import SqlShop
 from app.modules.emission.infrastructure.sunat.ubl import LIMA
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
+from app.modules.sales.domain.enums import PaymentMethod
 from app.shared.domain.errors import ValidationError
 from app.shared.infrastructure.database import get_db
 from app.shared.presentation.audio import read_voice
@@ -81,6 +83,12 @@ class IssueRequest(BaseModel):
     lines: list[LineRequest] = Field(min_length=1, max_length=50)
     #: What the screen said when she pressed. It must match, or nothing is issued.
     environment: Environment = Environment.BETA
+    #: Optional: only to close the day.
+    payment_method: PaymentMethod | None = None
+
+
+class PaymentRequest(BaseModel):
+    payment_method: PaymentMethod
 
 
 class CancelRequest(BaseModel):
@@ -171,6 +179,7 @@ def issue_document(
         lines=[
             EmissionLine(x.description, x.quantity, x.unit_price.quantize(Decimal("0.01")), x.product_id) for x in request.lines
         ],
+        payment_method=request.payment_method or "",
     )
 
 
@@ -211,6 +220,17 @@ def resend_document(
     shop: SqlShop = Depends(get_shop),
 ) -> ElectronicDocumentDTO:
     return ResendDocument(documents, sunat, shop).execute(company_id, document_id)
+
+
+@router.put("/{document_id}/payment", response_model=ElectronicDocumentDTO, dependencies=[can_issue])
+def set_payment(
+    company_id: UUID,
+    document_id: UUID,
+    request: PaymentRequest,
+    _: AuthenticatedUser = Depends(require_company_access),
+    documents: SqlDocumentRepository = Depends(get_documents),
+) -> ElectronicDocumentDTO:
+    return SetPayment(documents).execute(company_id, document_id, request.payment_method)
 
 
 @router.post("/{document_id}/cancel", response_model=ElectronicDocumentDTO, status_code=201, dependencies=[can_issue])

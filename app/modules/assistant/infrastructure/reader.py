@@ -72,7 +72,7 @@ class SqlShopReader:
 
     def known_names(self, company_id: UUID) -> list[str]:
         recent = self._s.execute(
-            select(Doc.lines).where(self._emitted(company_id)).order_by(Doc.issued_at.desc()).limit(40)
+            select(Doc.lines).where(self.emitted(company_id)).order_by(Doc.issued_at.desc()).limit(40)
         ).scalars()
         names = [line["description"] for lines in recent for line in lines] + [p.name for p in self._catalog(company_id).values()]
         return list(dict.fromkeys(names))[:KNOWN_NAMES]
@@ -89,13 +89,13 @@ class SqlShopReader:
             for x in till if x.product_id in catalog
         ]
         for issued_at, lines in self._s.execute(
-            select(Doc.issued_at, Doc.lines).where(self._emitted(company_id)).order_by(Doc.issued_at.desc()).limit(MAX_PURCHASES)
+            select(Doc.issued_at, Doc.lines).where(self.emitted(company_id)).order_by(Doc.issued_at.desc()).limit(MAX_PURCHASES)
         ).all():
             day = issued_at.astimezone(LIMA).date()
             found += [LineSold(x["description"], day, Decimal(x["quantity"]), Decimal(x["unit_price"]), True, x["description"]) for x in lines]
         return sorted(found, key=lambda x: x.day, reverse=True)
 
-    def _emitted(self, company_id: UUID) -> Any:
+    def emitted(self, company_id: UUID) -> Any:
         """Comprobantes that stand: neither notes, nor rejected, nor undone by a note."""
         undone = select(Doc.corrects_id).where(
             Doc.company_id == company_id, Doc.corrects_id.is_not(None), Doc.status != EmissionStatus.RECHAZADO.value
@@ -106,7 +106,7 @@ class SqlShopReader:
         )
 
     @staticmethod
-    def _between(start: date, end: date) -> Any:
+    def between(start: date, end: date) -> Any:
         first = datetime.combine(start, time.min, LIMA)
         return and_(Doc.issued_at >= first, Doc.issued_at < datetime.combine(end + timedelta(days=1), time.min, LIMA))
 
@@ -122,7 +122,7 @@ class SqlShopReader:
     def sold(self, company_id: UUID, start: date, end: date) -> Sold:
         emitted = {kind: (int(n), Decimal(total)) for kind, n, total in self._s.execute(
             select(Doc.document_type, func.count(), func.sum(Doc.total))
-            .where(self._emitted(company_id), self._between(start, end)).group_by(Doc.document_type)
+            .where(self.emitted(company_id), self.between(start, end)).group_by(Doc.document_type)
         ).all()}
         till, tickets = self._s.execute(
             select(func.coalesce(func.sum(SaleModel.total_amount), 0), func.count(SaleModel.order_id.distinct()))
@@ -151,7 +151,7 @@ class SqlShopReader:
         ).all():
             add(name, Decimal(sold), Decimal(total), self._catalog(company_id)[pid].text)
         for lines in self._s.execute(
-            select(Doc.lines).where(self._emitted(company_id), self._between(start, end)).order_by(Doc.issued_at)
+            select(Doc.lines).where(self.emitted(company_id), self.between(start, end)).order_by(Doc.issued_at)
         ).scalars():
             for line in lines:
                 quantity = Decimal(line["quantity"])
@@ -161,7 +161,7 @@ class SqlShopReader:
     def purchases(self, company_id: UUID) -> list[Purchase]:
         docs = self._s.execute(
             select(Doc.client_name, Doc.issued_at, Doc.series, Doc.correlativo, Doc.lines, Doc.total)
-            .where(self._emitted(company_id), Doc.client_name != "").order_by(Doc.issued_at.desc()).limit(MAX_PURCHASES)
+            .where(self.emitted(company_id), Doc.client_name != "").order_by(Doc.issued_at.desc()).limit(MAX_PURCHASES)
         ).all()
         orders = self._s.execute(
             select(SalesOrderModel.client_name, SalesOrderModel.sold_at, SalesOrderModel.order_number, SalesOrderModel.total)
