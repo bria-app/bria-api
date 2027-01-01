@@ -19,6 +19,7 @@ from app.modules.emission.application.products import ProductOption, ShopProduct
 from app.modules.invoicing.domain.enums import DocumentType
 from app.modules.invoicing.domain.services import is_valid_dni, is_valid_ruc
 from app.modules.sales.domain.enums import PaymentMethod
+from app.modules.vocabulary.domain.words import Words
 from app.shared.domain.errors import ConflictError
 from app.shared.domain.text_search import words
 
@@ -55,6 +56,8 @@ class CurrentDraft(BaseModel):
 
 
 class DictationContext(BaseModel):
+    #: Brands that may be heard; the shop's own first.
+    brands: list[str] = Field(default_factory=list)
     #: What this shop sells, to recognise the words: names only, never prices or customers.
     known_products: list[str] = Field(default_factory=list)
     current: CurrentDraft | None = None
@@ -128,8 +131,16 @@ class PriceChoiceDTO(BaseModel):
     total: list[PartDTO]
 
 
+class MaybeDTO(BaseModel):
+    """«¿Dijiste Levi's?»"""
+
+    heard: str
+    meant: str
+
+
 class DraftLineDTO(BaseModel):
     description: str
+    maybe: MaybeDTO | None = None
     quantity: str
     unit_price: str  # empty when it has to be typed or chosen
     choice: PriceChoiceDTO | None = None
@@ -307,11 +318,27 @@ def build_draft(
     )
 
 
+def _in_her_words(heard: Heard, words: Words) -> Heard:
+    return heard.model_copy(update={"lines": [
+        line.model_copy(update={"description": words.fix(line.description)}) for line in heard.lines
+    ]})
+
+
+def _with_doubts(draft: DictationDTO, words: Words) -> DictationDTO:
+    for line in draft.lines:
+        doubt = None if line.product else words.doubt(line.description)
+        line.maybe = MaybeDTO(heard=doubt.heard, meant=doubt.meant) if doubt else None
+    return draft
+
+
 class DictateDocument:
     def __init__(self, interpreter: Interpreter) -> None:
         self._interpreter = interpreter
 
-    def execute(self, audio: bytes, mime_type: str, context: DictationContext, catalog: Sequence[ShopProduct] = ()) -> DictationDTO:
+    def execute(
+        self, audio: bytes, mime_type: str, context: DictationContext, catalog: Sequence[ShopProduct] = (), words: Words | None = None
+    ) -> DictationDTO:
+        words = words or Words([], {}, [p.name for p in catalog])
         try:
             heard = Heard.model_validate(self._interpreter.interpret(audio, mime_type, context))
         except ValidationError as error:
@@ -322,7 +349,10 @@ class DictateDocument:
                 transcript=heard.transcript, document_type=DocumentType.BOLETA, client_doc_number="", client_name="",
                 client_address="", client_phone="", lines=[], doubts=[], other=True,
             )
-        return build_draft(heard, context.current, self._read_again(heard, audio, mime_type) if audio else [], catalog)
+        heard = _in_her_words(heard, words)
+        return _with_doubts(
+            build_draft(heard, context.current, self._read_again(heard, audio, mime_type) if audio else [], catalog), words
+        )
 
     def _read_again(self, heard: Heard, audio: bytes, mime_type: str) -> list[str]:
         """More readings of a number that cannot be right, until one is. Usually none is needed."""

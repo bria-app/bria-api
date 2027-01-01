@@ -223,8 +223,11 @@ class ShopReader(Protocol):
 
 
 class Listener(Protocol):
-    def understand(self, audio: tuple[bytes, str] | None, text: str, today: date, previous: Question | None, names: list[str]) -> Question:
-        """`names`: what the shop sells, only to recognize the words."""
+    def understand(
+        self, audio: tuple[bytes, str] | None, text: str, today: date, previous: Question | None, names: list[str],
+        brands: list[str] | None = None,
+    ) -> Question:
+        """`names` and `brands`: what the shop sells, only to recognize the words."""
         ...
 
 
@@ -238,6 +241,11 @@ class Link(BaseModel):
     href: str
 
 
+class Maybe(BaseModel):
+    heard: str
+    meant: str
+
+
 class ArrivalDTO(BaseModel):
     """Something that came, and which product of the shop it can be. None: it is new."""
 
@@ -246,6 +254,8 @@ class ArrivalDTO(BaseModel):
     #: What each one cost and will be sold for; empty when she did not say.
     cost: str = ""
     price: str = ""
+    #: «¿Dijiste Levi's?», when a word sounds almost like a brand.
+    maybe: Maybe | None = None
     options: list[ProductOption]
 
 

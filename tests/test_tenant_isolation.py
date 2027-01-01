@@ -74,6 +74,7 @@ CASES: list[Case] = [
     # emission («Emitir»)
     Case("POST", "/electronic-documents/{document_id}/send", check="/electronic-documents/{document_id}/xml"),
     Case("POST", "/electronic-documents/{document_id}/cancel", body={"request_id": "00000000-0000-4000-8000-000000000001"}),
+    Case("DELETE", "/vocabulary/{word_id}", check="/vocabulary"),
     Case("PUT", "/electronic-documents/{document_id}/payment", body={"payment_method": "yape"}),
     Case("GET", "/electronic-documents/{document_id}/pdf"),
     Case("GET", "/electronic-documents/{document_id}/xml"),
@@ -305,6 +306,14 @@ def _seed_company_b(client: TestClient, b: Tenant) -> None:
         session.add(document)
         session.commit()
         b.ids["document_id"] = str(document.id)
+
+    from app.modules.vocabulary.infrastructure.models import ShopWordModel
+
+    with factory() as session:
+        word = ShopWordModel(company_id=UUID(b.company_id), heard="secreto b", meant="SECRETO-B")
+        session.add(word)
+        session.commit()
+        b.ids["word_id"] = str(word.id)
 
 
 @pytest.fixture(scope="module")

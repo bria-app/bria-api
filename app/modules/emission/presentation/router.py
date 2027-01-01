@@ -47,6 +47,7 @@ from app.modules.emission.infrastructure.shop import SqlShop
 from app.modules.emission.infrastructure.sunat.ubl import LIMA
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.modules.sales.domain.enums import PaymentMethod
+from app.modules.vocabulary.infrastructure.repository import SqlVocabulary
 from app.shared.domain.errors import ValidationError
 from app.shared.infrastructure.database import get_db
 from app.shared.presentation.audio import read_voice
@@ -207,6 +208,7 @@ def dictate_document(
     documents: SqlDocumentRepository = Depends(get_documents),
     interpreter: Interpreter = Depends(get_interpreter),
     shop: SqlShop = Depends(get_shop),
+    db: Session = Depends(get_db, scope="function"),
 ) -> DictationDTO:
     """Fills the form from a recording (or the same thing written, `text`), or updates what it already has (`current`, as JSON).
     Nothing is saved or issued."""
@@ -220,8 +222,9 @@ def dictate_document(
     sold = (line.description for document in documents.latest(company_id, 50) for line in document.lines)
     catalog = shop.catalog(company_id)
     known = [*list(dict.fromkeys(sold))[:40], *(p.name for p in catalog)]
-    context = DictationContext(known_products=list(dict.fromkeys(known))[:MAX_KNOWN], current=draft, text="" if audio else text.strip())
-    return DictateDocument(interpreter).execute(content, mime_type, context, catalog)
+    words = SqlVocabulary(db).words(company_id)
+    context = DictationContext(brands=words.to_recognize, known_products=list(dict.fromkeys(known))[:MAX_KNOWN], current=draft, text="" if audio else text.strip())
+    return DictateDocument(interpreter).execute(content, mime_type, context, catalog, words)
 
 
 @router.post("/{document_id}/send", response_model=ElectronicDocumentDTO, dependencies=[can_issue])
