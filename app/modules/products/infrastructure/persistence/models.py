@@ -50,3 +50,5 @@ class ProductModel(Base, UUIDMixin, TimestampMixin):
     custom_attributes: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     # Cost of the most recent purchase; unit_cost holds the weighted-average cost.
     last_cost: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    # The same garment in other sizes or colours shares it; each one keeps its own stock.
+    variant_group: Mapped[UUID | None] = mapped_column(nullable=True)

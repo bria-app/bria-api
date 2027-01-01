@@ -54,6 +54,7 @@ def user_to_entity(model: UserModel) -> User:
         role=UserRole(model.role),
         status=UserStatus(model.status),
         last_login_at=model.last_login_at,
+        permissions=list(model.permissions or []),
     )
 
 
@@ -68,4 +69,5 @@ def user_to_model(entity: User) -> UserModel:
         role=entity.role.value,
         status=entity.status.value,
         last_login_at=entity.last_login_at,
+        permissions=list(entity.permissions),
     )

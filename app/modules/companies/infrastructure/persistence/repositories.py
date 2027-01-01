@@ -140,6 +140,7 @@ class SqlUserRepository:
         model.role = user.role.value
         model.status = user.status.value
         model.last_login_at = user.last_login_at
+        model.permissions = list(user.permissions)
         self._session.flush()
         return user_to_entity(model)
 

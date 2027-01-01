@@ -1,6 +1,7 @@
 """Companies module — use cases for the User aggregate."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from uuid import UUID
 
 from app.modules.companies.application.dtos import UserDTO
@@ -9,7 +10,7 @@ from app.modules.companies.domain.credentials import (  # MIN_PASSWORD_LENGTH: r
     ensure_new_password,
     normalize_email,
 )
-from app.modules.companies.domain.entities import User
+from app.modules.companies.domain.entities import SELLER_PERMISSIONS, User
 from app.modules.companies.domain.enums import UserRole, UserStatus
 from app.modules.companies.domain.exceptions import (
     InvalidUserStateError,
@@ -123,6 +124,7 @@ class UpdateCompanyUser:
         full_name: str | None = None,
         password: str | None = None,
         status: UserStatus | None = None,
+        permissions: Sequence[str] | None = None,
     ) -> UserDTO:
         user = self._users.get_by_id(user_id)
         if user is None or user.company_id != company_id:
@@ -148,6 +150,10 @@ class UpdateCompanyUser:
                 user.activate()
             else:
                 raise InvalidUserStateError(message="Ese estado no es válido. Elige activo o inactivo.")
+        if permissions is not None:
+            if user.role != UserRole.SELLER:
+                raise InvalidUserStateError(message="Los permisos se eligen solo para los vendedores.")
+            user.permissions = [p for p in SELLER_PERMISSIONS if p in permissions]
         return UserDTO.from_entity(self._users.update(user))
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, Integer, String
+from sqlalchemy import JSON, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.infrastructure.database import Base, TimestampMixin, UUIDMixin
@@ -43,6 +43,8 @@ class UserModel(Base, UUIDMixin, TimestampMixin):
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(20), default="viewer", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="invited", nullable=False)
+    # What the administrator lets this seller do besides selling.
+    permissions: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(
         UTCDateTime(), nullable=True
     )

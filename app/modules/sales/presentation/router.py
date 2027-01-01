@@ -134,7 +134,7 @@ def list_sales(
         limit=pagination.size,
         origin=origin,
     )
-    return sales_for(current.role, sales)
+    return sales_for(current.cost_role, sales)
 
 
 @router.post("", response_model=SaleDTO, status_code=201)
@@ -236,7 +236,7 @@ def get_sales_by_product(
     repo: SaleRepository = Depends(get_sale_repository),
 ) -> list[SaleDTO]:
     sales = ListSalesByProduct(repo).execute(company_id, product_id, start=start, end=end)
-    return sales_for(current.role, sales)
+    return sales_for(current.cost_role, sales)
 
 
 @router.get("/summary", response_model=PlaceholderResponse)
@@ -254,7 +254,7 @@ def get_sale(
     current: AuthenticatedUser = Depends(require_company_access),
     repo: SaleRepository = Depends(get_sale_repository),
 ) -> SaleDTO:
-    return sales_for(current.role, [GetSale(repo).execute(company_id, sale_id)])[0]
+    return sales_for(current.cost_role, [GetSale(repo).execute(company_id, sale_id)])[0]
 
 
 @router.delete("/{sale_id}", response_model=MessageResponse)
@@ -337,7 +337,7 @@ def list_sales_orders(
         page=page,
         size=size,
     )
-    return order_page_for(current.role, page_dto)
+    return order_page_for(current.cost_role, page_dto)
 
 
 @orders_router.post("", response_model=SalesOrderDTO, status_code=201)
@@ -366,7 +366,7 @@ def create_sales_order(
         amount_received=request.amount_received,
         notes=request.notes,
     )
-    return order_for(current.role, order)
+    return order_for(current.cost_role, order)
 
 
 @orders_router.get("/summary", response_model=SalesSummaryDTO)
@@ -381,7 +381,7 @@ def get_sales_orders_summary(
     summary = GetSalesSummary(read).execute(
         company_id, date_from=date_from, date_to=date_to, seller_id=_own_scope(current, seller_id)
     )
-    return summary_for(current.role, summary)
+    return summary_for(current.cost_role, summary)
 
 
 @orders_router.get("/lookup", response_model=CatalogProductDTO)
@@ -413,7 +413,7 @@ def get_sales_order(
     read: SalesOrderReadModel = Depends(get_sales_order_read_model),
 ) -> SalesOrderDTO:
     order = GetSalesOrder(read).execute(company_id, order_id, _own_scope(current, None))
-    return order_for(current.role, order)
+    return order_for(current.cost_role, order)
 
 
 @orders_router.post("/{order_id}/void", response_model=SalesOrderDTO)
