@@ -9,7 +9,7 @@ from typing import Protocol, TypeVar
 
 def words(text: str) -> list[str]:
     """Without accents, capitals or plurals: «Jeans Azules» and «jean azul» are the same."""
-    plain = unicodedata.normalize("NFD", text.lower())
+    plain = unicodedata.normalize("NFD", text.lower().replace("'", "").replace("’", ""))
     plain = "".join(c if c.isalnum() else " " for c in plain if unicodedata.category(c) != "Mn")
     return [_singular(w) for w in plain.split() if w not in _FILLER]
 

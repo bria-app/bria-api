@@ -27,6 +27,7 @@ from app.modules.emission.presentation.router import router as emission_router, 
 from app.modules.emission.presentation.activation_router import router as emission_activation_router
 from app.modules.assistant.presentation.router import router as assistant_router
 from app.modules.closing.presentation.router import router as closing_router
+from app.modules.vocabulary.presentation.router import router as vocabulary_router
 from app.modules.custom_fields.presentation.router import router as custom_fields_router, preferences_router
 
 api_router = APIRouter()
@@ -115,6 +116,7 @@ api_router.include_router(emission_router, prefix="/companies/{company_id}/elect
 api_router.include_router(emission_shared_router, prefix="/comprobantes", tags=["Emission"])
 
 # Assistant («Habla con bria»): questions by voice or text, read only
+api_router.include_router(vocabulary_router, prefix="/companies/{company_id}/vocabulary", tags=["Vocabulary"])
 api_router.include_router(closing_router, prefix="/companies/{company_id}/day-closing", tags=["Closing"])
 api_router.include_router(assistant_router, prefix="/companies/{company_id}/assistant", tags=["Assistant"])
 

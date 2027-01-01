@@ -9,13 +9,15 @@ from pydantic import BaseModel, Field
 from pydantic import ValidationError as InvalidBody
 from sqlalchemy.orm import Session
 
-from app.modules.assistant.application.answers import AnswerDTO, AskBria, Listener, Period, Question, Topic
+from app.modules.assistant.application.answers import AnswerDTO, AskBria, Listener, Maybe, Period, Question, Topic
 from app.modules.assistant.infrastructure.listener import GeminiListener
 from app.modules.assistant.infrastructure.reader import SqlShopReader
 from app.modules.assistant.infrastructure.voice import MAX_SPOKEN, speak
 from app.modules.emission.application.use_cases import current_environment
 from app.modules.emission.infrastructure.persistence.repositories import SqlCredentialRepository
 from app.modules.emission.infrastructure.sunat.ubl import LIMA
+from app.modules.vocabulary.domain.words import Words
+from app.modules.vocabulary.infrastructure.repository import SqlVocabulary
 from app.shared.domain.errors import ValidationError
 from app.shared.infrastructure.database import get_db
 from app.shared.presentation.audio import read_voice
@@ -51,6 +53,7 @@ def ask_bria(
     today = datetime.now(LIMA).date()
     reader = SqlShopReader(db, current_environment(SqlCredentialRepository(db).activation(company_id)))
     question = READY.get(ready)
+    words = Words([], {})
     if question is None:
         if not audio and not text.strip():
             raise ValidationError(message="Dime o escribe tu pregunta.")
@@ -59,8 +62,19 @@ def ask_bria(
             before = Question.model_validate_json(previous) if previous else None
         except InvalidBody:
             before = None
-        question = listener.understand(voice, "" if voice else text.strip(), today, before, reader.known_names(company_id))
-    return AskBria(reader).execute(company_id, question, today)
+        words = SqlVocabulary(db).words(company_id)
+        question = listener.understand(
+            voice, "" if voice else text.strip(), today, before, reader.known_names(company_id), words.to_recognize
+        )
+        if question.topic != Topic.CUSTOMER:  # there the subject is a person
+            question.subject = words.fix(question.subject)
+        for came in question.arrived:
+            came.subject = words.fix(came.subject)
+    answer = AskBria(reader).execute(company_id, question, today)
+    for arrival in answer.arrivals:
+        doubt = None if arrival.options else words.doubt(arrival.said)
+        arrival.maybe = Maybe(heard=doubt.heard, meant=doubt.meant) if doubt else None
+    return answer
 
 
 class VoiceRequest(BaseModel):

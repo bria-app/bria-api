@@ -57,6 +57,7 @@ Las palabras entre «» de estas instrucciones son ejemplos de forma: nunca las 
 # No sample sale in the prompt on purpose: with one, the model sometimes answered the sample instead
 # of the recording (measured on 28/12/2026 with made-up voice notes).
 PRODUCTS = "\n\nProductos que esta tienda suele vender, solo para reconocer las palabras (no los agregues si no los dice):\n"
+BRANDS = "\n\nMarcas que puede nombrar. Si lo que oyes suena como una de ellas, escríbela exactamente así; si no se parece a ninguna, escribe lo que oyes:\n"
 CURRENT = """
 
 YA HAY UNA VENTA ESCRITA (abajo). El audio la completa o la corrige. Devuelve la venta COMPLETA ya actualizada: conserva
@@ -69,6 +70,8 @@ def instructions(context: DictationContext) -> str:
     text = PROMPT
     if context.known_products:
         text += PRODUCTS + json.dumps(context.known_products, ensure_ascii=False)
+    if context.brands:
+        text += BRANDS + json.dumps(context.brands, ensure_ascii=False)
     if context.current:
         text += CURRENT + context.current.model_dump_json(exclude={"lines": {"__all__": {"product_id"}}})
     if context.text:
