@@ -75,6 +75,12 @@ CASES: list[Case] = [
     Case("POST", "/electronic-documents/{document_id}/send", check="/electronic-documents/{document_id}/xml"),
     Case("POST", "/electronic-documents/{document_id}/cancel", body={"request_id": "00000000-0000-4000-8000-000000000001"}),
     Case("DELETE", "/vocabulary/{word_id}", check="/vocabulary"),
+    Case("DELETE", "/intake/items/{item_id}", check="/intake"),
+    Case("PUT", "/intake/items/{item_id}", {"name": "Hacked"}, check="/intake"),
+    Case("DELETE", "/intake/lists/{list_id}", check="/intake"),
+    Case("POST", "/intake/lists/{list_id}/send", check="/intake"),
+    Case("POST", "/intake/lists/{list_id}/save", check="/intake"),
+    Case("POST", "/intake/categories/{category_id}/fields", {"label": "Hacked"}, check="/intake"),
     Case("PUT", "/electronic-documents/{document_id}/payment", body={"payment_method": "yape"}),
     Case("GET", "/electronic-documents/{document_id}/pdf"),
     Case("GET", "/electronic-documents/{document_id}/xml"),
@@ -314,6 +320,17 @@ def _seed_company_b(client: TestClient, b: Tenant) -> None:
         session.add(word)
         session.commit()
         b.ids["word_id"] = str(word.id)
+
+    from app.modules.intake.infrastructure.models import IntakeItemModel, IntakeListModel
+
+    with factory() as session:
+        counting = IntakeListModel(company_id=UUID(b.company_id), user_id=uuid4(), status="open")
+        session.add(counting)
+        session.flush()
+        counted = IntakeItemModel(list_id=counting.id, company_id=counting.company_id, position=1, name="SECRETO-B", attributes={})
+        session.add(counted)
+        session.commit()
+        b.ids.update(list_id=str(counting.id), item_id=str(counted.id))
 
 
 @pytest.fixture(scope="module")

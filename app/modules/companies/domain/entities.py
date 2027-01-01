@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -69,6 +69,9 @@ class Company:
         self.status = CompanyStatus.ACTIVE
 
 
+SELLER_PERMISSIONS = ("take_stock", "save_stock", "see_costs", "see_suppliers")
+
+
 @dataclass
 class User:
     """Represents a user belonging to a company."""
@@ -82,6 +85,8 @@ class User:
     last_login_at: datetime | None = None
     # Owners sign in with email; sellers created by an admin sign in with a username.
     username: str | None = None
+    #: What an administrator lets a seller do besides selling (`SELLER_PERMISSIONS`).
+    permissions: list[str] = field(default_factory=list)
     id: UUID | None = None
 
     def __post_init__(self) -> None:

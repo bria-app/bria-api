@@ -50,6 +50,7 @@ class UserDTO(BaseModel):
     role: str
     status: str
     last_login_at: datetime | None
+    permissions: list[str] = []
 
     @classmethod
     def from_entity(cls, user: User) -> UserDTO:
@@ -63,4 +64,5 @@ class UserDTO(BaseModel):
             role=user.role.value,
             status=user.status.value,
             last_login_at=user.last_login_at,
+            permissions=user.permissions,
         )

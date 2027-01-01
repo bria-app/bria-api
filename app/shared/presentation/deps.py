@@ -25,6 +25,24 @@ class AuthenticatedUser(BaseModel):
     user_id: UUID
     company_id: UUID
     role: str
+    #: Only a seller's: the others follow their role.
+    permissions: list[str] = []
+
+    @property
+    def manages(self) -> bool:
+        return self.role in ("owner", "admin")
+
+    def may(self, permission: str) -> bool:
+        if self.manages:
+            return True
+        if self.role != "seller":
+            return permission in ("see_costs", "see_suppliers")
+        return permission in self.permissions or (permission == "take_stock" and "save_stock" in self.permissions)
+
+    @property
+    def cost_role(self) -> str:
+        """The role for what shows costs: a seller allowed to see them reads like an analyst."""
+        return "analyst" if self.role == "seller" and self.may("see_costs") else self.role
 
 def get_current_user(
     token: str = Depends(oauth2_scheme),
@@ -56,7 +74,7 @@ def get_current_user(
     from app.modules.companies.infrastructure.persistence.models import UserModel
 
     row = db.execute(
-        select(UserModel.company_id, UserModel.role, UserModel.status).where(UserModel.id == user_id)
+        select(UserModel.company_id, UserModel.role, UserModel.status, UserModel.permissions).where(UserModel.id == user_id)
     ).first()
     if row is None or row.company_id != company_id or row.status == "disabled":
         raise UnauthorizedError(message="Tu sesión ya no es válida. Vuelve a iniciar sesión.")
@@ -65,6 +83,7 @@ def get_current_user(
         user_id=user_id,
         company_id=company_id,
         role=str(row.role),
+        permissions=list(row.permissions or []),
     )
 
 # Sellers (cashiers created by the admin) only run the till: they can sell and look
@@ -99,6 +118,10 @@ def require_company_access(
         resource = rest.split("/", 1)[0]
         allowed = (request.method == "POST" and resource in SELLER_WRITE_RESOURCES) or (
             request.method == "GET" and resource in SELLER_READ_RESOURCES
+        )
+        # What the administrator added for this seller. Each route of «intake» checks the rest.
+        allowed = allowed or (resource == "intake" and current_user.may("take_stock")) or (
+            resource == "suppliers" and request.method == "GET" and current_user.may("see_suppliers")
         )
         if not allowed:
             raise ForbiddenError(message="Tu usuario de ventas no tiene acceso a este módulo.")

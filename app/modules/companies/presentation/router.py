@@ -175,6 +175,7 @@ def update_company_user(
         full_name=request.full_name,
         password=request.password,
         status=UserStatus(request.status) if request.status else None,
+        permissions=request.permissions,
     )
 
 

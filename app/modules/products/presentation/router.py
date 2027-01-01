@@ -96,7 +96,7 @@ def list_products(
     alerts: SqlProductAlertSource = Depends(get_alert_source),
 ) -> list[ProductDTO]:
     products = ListProducts(repo).execute(company_id, offset=(page - 1) * size, limit=size)
-    return products_for_role(with_alerts(products, company_id, alerts), user.role)
+    return products_for_role(with_alerts(products, company_id, alerts), user.cost_role)
 
 
 @router.post("", response_model=ProductDTO, status_code=201)
@@ -159,7 +159,7 @@ def get_product(
     alerts: SqlProductAlertSource = Depends(get_alert_source),
 ) -> ProductDTO:
     product = GetProduct(repo).execute(product_id, company_id)
-    return product_for_role(with_alert(product, company_id, alerts), user.role)
+    return product_for_role(with_alert(product, company_id, alerts), user.cost_role)
 
 
 @router.patch("/{product_id}", response_model=ProductDTO)
@@ -201,7 +201,7 @@ def get_product_timeline(
 ) -> ProductTimelineDTO:
     timeline = query.execute(company_id, product_id, limit=limit)
     timeline = timeline.model_copy(update={"product": with_alert(timeline.product, company_id, alerts)})
-    return timeline_for_role(timeline, user.role)
+    return timeline_for_role(timeline, user.cost_role)
 
 
 # --- Categories --------------------------------------------------------------

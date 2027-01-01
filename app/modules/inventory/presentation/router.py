@@ -105,7 +105,7 @@ def get_inventory_overview(
     query: SqlInventoryOverviewQuery = Depends(get_overview_query),
 ) -> InventoryOverviewDTO:
     """Main inventory table: every product with stock, value, status, coverage and sales."""
-    return overview_for(current.role, query.overview(company_id, include_inactive=include_inactive))
+    return overview_for(current.cost_role, query.overview(company_id, include_inactive=include_inactive))
 
 
 @router.get("/valuation", response_model=InventoryValuationDTO)
@@ -114,7 +114,7 @@ def get_inventory_valuation(
     current: AuthenticatedUser = Depends(require_company_access),
     query: SqlInventoryOverviewQuery = Depends(get_overview_query),
 ) -> InventoryValuationDTO:
-    return valuation_for(current.role, query.valuation(company_id))
+    return valuation_for(current.cost_role, query.valuation(company_id))
 
 
 @router.post("/arrivals", response_model=list[ArrivedDTO], status_code=201)
@@ -195,7 +195,7 @@ def list_movements(
         limit=pagination.size,
         reference_type=reference_type,
     )
-    return movements_for(current.role, movements)
+    return movements_for(current.cost_role, movements)
 
 
 @router.post("/movements", response_model=MovementDTO, status_code=201)
@@ -227,7 +227,7 @@ def get_movement(
     current: AuthenticatedUser = Depends(require_company_access),
     repo: InventoryMovementRepository = Depends(get_movement_repository),
 ) -> MovementDTO:
-    return movement_for(current.role, GetMovement(repo).execute(company_id, movement_id))
+    return movement_for(current.cost_role, GetMovement(repo).execute(company_id, movement_id))
 
 
 # --- Snapshots ---------------------------------------------------------------
