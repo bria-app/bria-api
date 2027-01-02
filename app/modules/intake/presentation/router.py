@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 from pydantic import ValidationError as InvalidBody
 from sqlalchemy.orm import Session
 
@@ -15,13 +15,14 @@ from app.modules.custom_fields.domain.entities import slugify
 from app.modules.emission.application.dictation import NOT_UNDERSTOOD, DictationFailedError, one_line
 from app.modules.intake.application.voice import MAX_ITEMS, HeardIntake, HeardItem, IntakeContext, IntakeListener
 from app.modules.intake.domain.templates import DESCRIPTIVE, TEMPLATES, Template
-from app.modules.intake.infrastructure.catalog import MAX_FIELDS, Catalog
+from app.modules.intake.infrastructure.catalog import MAX_FIELDS, Catalog, FieldPlan
 from app.modules.intake.infrastructure.listener import GeminiIntakeListener
 from app.modules.intake.infrastructure.models import IntakeItemModel, IntakeListModel
 from app.modules.intake.infrastructure.service import Intake
+from app.modules.products.domain.entities import Category
 from app.modules.vocabulary.domain.words import plain
 from app.modules.vocabulary.infrastructure.repository import SqlVocabulary
-from app.shared.domain.errors import ForbiddenError, ValidationError
+from app.shared.domain.errors import ConflictError, ForbiddenError, ValidationError
 from app.shared.domain.text_search import words
 from app.shared.infrastructure.database import get_db
 from app.shared.presentation.audio import read_voice
@@ -81,6 +82,8 @@ class FieldDTO(BaseModel):
     type: str
     options: list[str]
     required: bool
+    #: Of every garment or of a wider category: it is not taken out of this one alone.
+    everywhere: bool
 
 
 class CategoryDTO(BaseModel):
@@ -135,9 +138,33 @@ class SupplierRequest(BaseModel):
     supplier_id: UUID | None
 
 
+class FieldPlanRequest(BaseModel):
+    label: Label
+    key: str | None = Field(default=None, max_length=60)
+    type: Literal["text", "number", "currency", "date", "boolean", "select", "url"] | None = None
+    options: list[Label] = Field(default_factory=list, max_length=60)
+    required: bool = False
+
+    @model_validator(mode="after")
+    def _a_list_has_options(self) -> FieldPlanRequest:
+        if self.type == "select" and not self.options:
+            raise ValueError(f"Escribe al menos una opción para «{self.label}».")
+        return self
+
+    def plan(self) -> FieldPlan:
+        return FieldPlan(self.label, self.key, self.type, tuple(dict.fromkeys(self.options)), self.required)
+
+
 class CategoryRequest(BaseModel):
     name: Label
-    fields: list[Label] = Field(max_length=MAX_FIELDS)
+    fields: list[Label] = Field(default_factory=list, max_length=MAX_FIELDS)
+    #: With it, the kind has to be new and it is left exactly like this.
+    layout: list[FieldPlanRequest] | None = Field(default=None, max_length=2 * MAX_FIELDS)
+
+
+class LayoutRequest(BaseModel):
+    name: Label
+    layout: list[FieldPlanRequest] = Field(max_length=2 * MAX_FIELDS)
 
 
 class FieldRequest(BaseModel):
@@ -203,8 +230,12 @@ class _View:
         )
 
     def fields(self, category_id: UUID | None) -> list[FieldDTO]:
-        return [FieldDTO(key=f.key, label=f.label, type=f.field_type, options=f.options, required=f.is_required)
-                for f in self.catalog.fields_of(category_id)]
+        return [FieldDTO(key=f.key, label=f.label, type=f.field_type, options=f.options, required=f.is_required,
+                         everywhere=str(category_id) not in f.category_ids) for f in self.catalog.fields_of(category_id)]
+
+    def category(self, category: Category) -> CategoryDTO:
+        assert category.id is not None
+        return CategoryDTO(id=category.id, name=category.name, fields=self.fields(category.id))
 
     def templates(self) -> list[Template]:
         return [t for t in TEMPLATES.values() if self.catalog.named(t.name) is None]
@@ -279,9 +310,24 @@ def discard_list(company_id: UUID, list_id: UUID, view: _View = Depends(get_view
 @router.post("/categories", response_model=CategoryDTO, status_code=201, dependencies=[Depends(manager)])
 def add_category(company_id: UUID, request: CategoryRequest, view: _View = Depends(get_view)) -> CategoryDTO:
     """A kind of garment with what it asks for. Repeating it adds only what was missing."""
+    if request.layout is not None and (same := view.catalog.named(request.name)):
+        raise ConflictError(message=f"Ya tienes un tipo de prenda llamado «{same.name}».")
     category = view.catalog.add_category(request.name, request.fields)
-    assert category.id is not None
-    return CategoryDTO(id=category.id, name=category.name, fields=view.fields(category.id))
+    if request.layout is not None and category.id is not None:
+        category = view.catalog.arrange(category.id, request.name, [f.plan() for f in request.layout])
+    return view.category(category)
+
+
+@router.put("/categories/{category_id}", response_model=CategoryDTO, dependencies=[Depends(manager)])
+def arrange_category(company_id: UUID, category_id: UUID, request: LayoutRequest, view: _View = Depends(get_view)) -> CategoryDTO:
+    """The kind of garment as it has to be: its name, and its fields in order."""
+    return view.category(view.catalog.arrange(category_id, request.name, [f.plan() for f in request.layout]))
+
+
+@router.delete("/categories/{category_id}", status_code=204, dependencies=[Depends(manager)])
+def remove_category(company_id: UUID, category_id: UUID, view: _View = Depends(get_view)) -> Response:
+    view.catalog.remove_category(category_id)
+    return Response(status_code=204)
 
 
 @router.post("/categories/{category_id}/fields", response_model=CategoryDTO, status_code=201, dependencies=[Depends(manager)])

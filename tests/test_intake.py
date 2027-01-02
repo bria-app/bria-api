@@ -153,6 +153,73 @@ def test_a_kind_of_garment_asks_for_its_own_fields(shop: Shop, listener: FakeLis
     assert kinds == {"Polo": ["Talla", "Color"], "Blusa": ["Talla", "Color", "Tela", "Tipo de cuello"]}
 
 
+def _kinds(shop: Shop) -> dict[str, list[str]]:
+    return {c["name"]: [f["label"] for f in c["fields"]] for c in shop.call("GET", "/intake")["categories"]}
+
+
+def test_a_kind_of_garment_is_edited_whole(shop: Shop) -> None:
+    def layout(*fields: dict[str, Any], name: str = "Blusa") -> dict[str, Any]:
+        return {"name": name, "layout": list(fields)}
+
+    polo = shop.call("POST", "/intake/categories", 201, json={"name": "Polo", "fields": ["Talla", "Color"]})
+    size, colour = ({"key": f["key"], "label": f["label"]} for f in polo["fields"])
+    sleeve = {"label": "Manga", "type": "select", "options": ["Corta", "Larga", "Corta"]}
+    blouse = shop.call("POST", "/intake/categories", 201, json=layout(size, sleeve, colour, {"label": "Tela", "required": True}))
+    assert [(f["label"], f["type"], f["options"], f["required"]) for f in blouse["fields"]] == [
+        ("Talla", "text", [], False), ("Manga", "select", ["Corta", "Larga"], False), ("Color", "text", [], False), ("Tela", "text", [], True)]
+    shop.call("POST", "/intake/categories", 409, json=layout(name="blusas"))
+    url = f"/intake/categories/{blouse['id']}"
+    shop.put(name="Blusa", category_id=blouse["id"], attributes={"tela": "Lino", "manga": "Corta"})
+    assert shop.save() == {"units": 1}
+
+    # Renamed, reordered, and without «Manga» nor «Color»: the other kind keeps its own.
+    cloth = {"key": "tela", "label": "Material"}
+    done = shop.call("PUT", url, json=layout(cloth, size, name="Blusa de dama"))
+    assert [(f["key"], f["label"], f["required"]) for f in done["fields"]] == [("tela", "Material", False), ("talla", "Talla", False)]
+    assert _kinds(shop) == {"Blusa de dama": ["Material", "Talla"], "Polo": ["Talla", "Color"]}
+    assert shop.call("GET", "/intake")["fields"] == [], "what was taken out is not asked of every garment"
+    assert shop.products()[0]["custom_attributes"] == {"tela": "Lino", "manga": "Corta"}, "what was written stays"
+
+    listed = shop.call("PUT", url, json=layout(cloth | {"type": "select", "options": ["Lino", "Seda"]}, size, name="Blusa de dama"))["fields"][0]
+    assert (listed["key"], listed["type"], listed["options"]) == ("tela", "select", ["Lino", "Seda"])
+    assert shop.call("PUT", url, json=layout(cloth | {"type": "text"}, size))["fields"][0]["type"] == "text"
+
+    # «Tela» again is another field, and «Manga» comes back as it was.
+    again = shop.call("PUT", url, json=layout(cloth, {"label": "Tela"}, {"label": "manga"}))["fields"]
+    assert [(f["key"], f["label"]) for f in again] == [("tela", "Material"), ("tela_2", "Tela"), ("manga", "Manga")]
+    assert again[2]["options"] == ["Corta", "Larga"] and "Manga" not in _kinds(shop)["Polo"]
+
+    for status, body in (
+        (409, layout(cloth, name="polos")), (409, layout({"key": "talla", "label": "Color"})), (404, layout({"key": "nada", "label": "X"})),
+        (422, layout({"label": "Cuello"}, {"label": "cuello"})), (422, layout({"label": "Cuello", "type": "select"})),
+        (409, layout({"label": "Color", "type": "number"})), (422, layout(name=" ")),
+    ):
+        shop.call("PUT", url, status, json=body)
+    assert _kinds(shop) == {"Blusa": ["Material", "Tela", "Manga"], "Polo": ["Talla", "Color"]}, "a refused change leaves nothing behind"
+
+
+def test_a_field_of_every_garment_stays(shop: Shop) -> None:
+    shop.call("POST", "/custom-fields", 201, json={"entity": "product", "label": "Temporada"})
+    polo = shop.call("POST", "/intake/categories", 201, json={"name": "Polo", "fields": ["Talla"]})
+    assert {f["label"]: f["everywhere"] for f in polo["fields"]} == {"Temporada": True, "Talla": False}
+    assert [f["label"] for f in shop.call("PUT", f"/intake/categories/{polo['id']}", json={"name": "Polo", "layout": []})["fields"]] == ["Temporada"]
+    shop.call("POST", "/intake/categories", 201, json={"name": "Jean", "fields": []})
+    assert _kinds(shop) == {"Jean": ["Temporada"], "Polo": ["Temporada"]}
+
+
+def test_only_an_empty_kind_is_removed(shop: Shop) -> None:
+    polo, jean = (shop.call("POST", "/intake/categories", 201, json={"name": n, "fields": ["Talla", n]}) for n in ("Polo", "Jean"))
+    shop.put(name="Polo", category_id=polo["id"])
+    shop.save()
+    shop.call("DELETE", f"/intake/categories/{polo['id']}", 409)
+    pending = shop.put(name="Jean", category_id=jean["id"])
+    shop.call("DELETE", f"/intake/categories/{jean['id']}", 204)
+    seen = shop.call("GET", "/intake")
+    assert _kinds(shop) == {"Polo": ["Talla", "Polo"]} and seen["fields"] == []
+    assert seen["mine"]["items"][0]["id"] == pending["id"] and seen["mine"]["items"][0]["category_id"] is None
+    shop.call("DELETE", f"/intake/categories/{jean['id']}", 404)
+
+
 def test_what_is_missing_blocks_saving(shop: Shop) -> None:
     cat = shop.call("POST", "/intake/categories", 201, json={"name": "Blusa", "fields": ["Talla"]})
     field = shop.call("GET", "/custom-fields?entity=product")[0]
@@ -192,6 +259,8 @@ def test_what_each_seller_may_do(shop: Shop, client: TestClient) -> None:
     list_id = seller.mine()["id"]
     seller.call("POST", f"/intake/lists/{list_id}/save", 403)
     seller.call("POST", "/intake/categories", 403, json={"name": "Polo", "fields": []})
+    seller.call("PUT", f"/intake/categories/{uuid4()}", 403, json={"name": "Polo", "layout": []})
+    seller.call("DELETE", f"/intake/categories/{uuid4()}", 403)
     seller.call("PUT", "/intake/supplier", 403, json={"supplier_id": None})
     seller.call("PATCH", f"/users/{user_id}", 403, json={"permissions": ["save_stock"]})
     assert seller.call("POST", f"/intake/lists/{list_id}/send")["status"] == "waiting"
