@@ -81,6 +81,8 @@ CASES: list[Case] = [
     Case("POST", "/intake/lists/{list_id}/send", check="/intake"),
     Case("POST", "/intake/lists/{list_id}/save", check="/intake"),
     Case("POST", "/intake/categories/{category_id}/fields", {"label": "Hacked"}, check="/intake"),
+    Case("PUT", "/intake/categories/{category_id}", {"name": "Hacked", "layout": []}, check="/intake"),
+    Case("DELETE", "/intake/categories/{category_id}", check="/intake"),
     Case("PUT", "/electronic-documents/{document_id}/payment", body={"payment_method": "yape"}),
     Case("GET", "/electronic-documents/{document_id}/pdf"),
     Case("GET", "/electronic-documents/{document_id}/xml"),
