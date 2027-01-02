@@ -39,4 +39,4 @@ class UpdateCompanyUserRequest(BaseModel):
     full_name: str | None = None
     password: str | None = None
     status: Literal["active", "disabled"] | None = None
-    permissions: list[Literal["take_stock", "save_stock", "see_costs", "see_suppliers"]] | None = None
+    permissions: list[Literal["issue_documents", "take_stock", "save_stock", "see_costs", "see_suppliers"]] | None = None

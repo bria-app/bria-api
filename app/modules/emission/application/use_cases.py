@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from app.modules.emission.application.dtos import ElectronicDocumentDTO, EmissionSetupDTO
-from app.modules.emission.domain.entities import SERIES, Correction, ElectronicDocument, EmissionLine, Issuer, totals
+from app.modules.emission.domain.entities import SERIES, Correction, ElectronicDocument, EmissionLine, Issuer, SaleInfo, totals
 from app.modules.emission.domain.enums import CancelReason, EmissionStatus, Environment
 from app.modules.emission.domain.ports import Activation, DocumentRepository, Shop, SunatGateway
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
@@ -112,7 +112,8 @@ def _deliver(document: ElectronicDocument, documents: DocumentRepository, sunat:
     # A rejected comprobante sold nothing; an accepted note brings the units of its comprobante back.
     if document.corrects and answer.status == EmissionStatus.ACEPTADO:
         shop.undo(document.company_id, document.corrects.document_id, f"Nota de crédito {document.number}")
-    elif not document.corrects and answer.status == EmissionStatus.RECHAZADO:
+    # (At the till the customer already paid and left with it: the sale stands, and needs another one.)
+    elif not document.corrects and not document.sale and answer.status == EmissionStatus.RECHAZADO:
         shop.undo(document.company_id, document.id, f"SUNAT rechazó {document.number}")
     documents.commit()
     return ElectronicDocumentDTO.from_entity(document)
@@ -138,6 +139,7 @@ class IssueDocument:
         client_address: str,
         lines: list[EmissionLine],
         payment_method: str = "",
+        sale: SaleInfo | None = None,
     ) -> ElectronicDocumentDTO:
         issuer = self._documents.lock_issuer(company_id)
         # The same request again (double tap, or the phone lost the answer): never a second one.
@@ -171,7 +173,7 @@ class IssueDocument:
             client_name=client_name, client_address=client_address, lines=lines,
             subtotal=subtotal, igv=igv, total=total, issued_at=datetime.now(timezone.utc),
             share_token=secrets.token_urlsafe(24),
-            sunat_message="Todavía no se envía a SUNAT.", payment_method=payment_method,
+            sunat_message="Todavía no se envía a SUNAT.", payment_method=payment_method, sale=sale,
         )
         document.xml, document.xml_hash = self._sunat.sign(document)
         self._documents.add(document)
@@ -188,6 +190,8 @@ class SetPayment:
 
     def execute(self, company_id: UUID, document_id: UUID, payment_method: str) -> ElectronicDocumentDTO:
         document = GetDocument(self._documents).execute(company_id, document_id)
+        if document.sale:
+            raise InvalidInvoiceError(message="Este comprobante es de una venta de Caja: ya dice cómo pagó.")
         document.payment_method = payment_method
         self._documents.save_payment(document)
         return ElectronicDocumentDTO.from_entity(document)

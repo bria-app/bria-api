@@ -147,6 +147,12 @@ class SalesOrderLine:
         return (self.unit_price * self.quantity - self.discount).quantize(CENT)
 
 
+@dataclass(frozen=True)
+class Payment:
+    method: PaymentMethod
+    amount: Decimal
+
+
 @dataclass
 class SalesOrder:
     """A POS ticket. Retail prices include IGV: Total = Σ lines, Op. gravada = Total / 1.18."""
@@ -169,6 +175,10 @@ class SalesOrder:
     status: OrderStatus = OrderStatus.COMPLETED
     invoice_id: UUID | None = None
     id: UUID | None = None
+    #: Only when paid in more than one way; they add up to the total.
+    payments: tuple[Payment, ...] = ()
+    #: Made by the app once per sale: repeating it never sells twice.
+    request_id: UUID | None = None
 
     @property
     def total(self) -> Decimal:
@@ -188,9 +198,30 @@ class SalesOrder:
 
     @property
     def change(self) -> Decimal | None:
-        if self.payment_method != PaymentMethod.EFECTIVO or self.amount_received is None:
-            return None
-        return (self.amount_received - self.total).quantize(CENT)
+        return None if self.amount_received is None else (self.amount_received - self.cash).quantize(CENT)
+
+    @property
+    def paid(self) -> tuple[Payment, ...]:
+        return self.payments or (Payment(self.payment_method, self.total),)
+
+    @property
+    def cash(self) -> Decimal:
+        return sum((p.amount for p in self.paid if p.method == PaymentMethod.EFECTIVO), Decimal("0.00"))
+
+    def _settle(self) -> None:
+        """One way of paying, or several that add up."""
+        if self.payments:
+            if len({p.method for p in self.payments}) < len(self.payments) or any(
+                p.amount <= 0 or p.method == PaymentMethod.MIXTO for p in self.payments
+            ):
+                raise InvalidSalesOrderError(message="Revisa los pagos: cada forma de pago va una sola vez y con su monto.")
+            given = sum((p.amount for p in self.payments), Decimal("0.00"))
+            if given != self.total:
+                raise InvalidSalesOrderError(message=f"Los pagos suman S/ {given:.2f} y la venta es de S/ {self.total:.2f}.")
+            self.payment_method = self.payments[0].method if len(self.payments) == 1 else PaymentMethod.MIXTO
+            self.payments = () if len(self.payments) == 1 else self.payments
+        elif self.payment_method == PaymentMethod.MIXTO:
+            raise InvalidSalesOrderError(message="Escribe cuánto pagó de cada forma.")
 
     @property
     def issues_invoice(self) -> bool:
@@ -220,10 +251,12 @@ class SalesOrder:
             if self.client_doc_type == ClientDocType.RUC and not is_valid_ruc(self.client_doc_number):
                 raise InvalidSalesOrderError(message="El RUC no es válido. Revisa que tenga 11 dígitos.")
 
-        if self.payment_method == PaymentMethod.EFECTIVO:
-            if self.amount_received is not None and self.amount_received < self.total:
+        self._settle()
+        if self.cash:
+            if self.amount_received is not None and self.amount_received < self.cash:
+                due = "al total" if self.cash == self.total else "a lo que paga en efectivo"
                 raise InvalidSalesOrderError(
-                    message=f"El monto recibido (S/ {self.amount_received:.2f}) es menor al total (S/ {self.total:.2f})"
+                    message=f"El monto recibido (S/ {self.amount_received:.2f}) es menor {due} (S/ {self.cash:.2f})"
                 )
         else:
             self.amount_received = None

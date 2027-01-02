@@ -139,6 +139,8 @@ class Sold:
     boletas: int
     facturas: int
     emitted: Decimal
+    #: Of `boletas` and `facturas`, the ones that are not of a sale of the till.
+    emitted_count: int
 
     @property
     def total(self) -> Decimal:
@@ -146,7 +148,7 @@ class Sold:
 
     @property
     def count(self) -> int:
-        return self.till_count + self.boletas + self.facturas
+        return self.till_count + self.emitted_count
 
 
 @dataclass(frozen=True)

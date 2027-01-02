@@ -120,6 +120,11 @@ def require_company_access(
             request.method == "GET" and resource in SELLER_READ_RESOURCES
         )
         # What the administrator added for this seller. Each route of «intake» checks the rest.
+        allowed = allowed or (
+            # To issue at the till: whether it can, who the customer is and the comprobante to print.
+            resource == "electronic-documents" and current_user.may("issue_documents") and rest.count("/") > 0
+            and (request.method == "GET" or rest == "electronic-documents/dictation") and not rest.startswith(("electronic-documents/activation", "electronic-documents/backup"))
+        )
         allowed = allowed or (resource == "intake" and current_user.may("take_stock")) or (
             resource == "suppliers" and request.method == "GET" and current_user.may("see_suppliers")
         )

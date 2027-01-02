@@ -81,11 +81,16 @@ from app.modules.sales.presentation.schemas import (
     BulkSalesRequest,
     CreateSaleRequest,
     CreateSalesBatchRequest,
+    IssueForSaleRequest,
     CreateSalesOrderRequest,
     RecordLostSaleRequest,
     VoidSalesOrderRequest,
 )
 from app.modules.sales.infrastructure.persistence.history_import import import_sales_history
+from app.modules.sales.domain.entities import Payment
+from app.modules.sales.domain.enums import SalesDocumentType
+from app.modules.sales.domain.exceptions import InvalidSalesOrderError
+from app.modules.sales.presentation.comprobantes import SaleComprobantes, get_sale_comprobantes
 from app.shared.domain.errors import ForbiddenError
 from app.shared.infrastructure.database import get_db
 from app.shared.presentation.deps import (
@@ -351,8 +356,13 @@ def create_sales_order(
     issuer: InvoiceIssuer = Depends(get_invoice_issuer),
     read: SalesOrderReadModel = Depends(get_sales_order_read_model),
     users: UserRepository = Depends(get_seller_directory),
+    comprobantes: SaleComprobantes = Depends(get_sale_comprobantes),
 ) -> SalesOrderDTO:
-    order = CreateSalesOrder(orders, catalog, stock, issuer, read).execute(
+    """Sells, charges and, with `emit`, issues: all of it or none."""
+    emit = request.emit if request.document_type != SalesDocumentType.NOTA_VENTA else None
+    if emit:
+        comprobantes.check(current, emit)
+    order = CreateSalesOrder(orders, catalog, stock, None if emit else issuer, read).execute(
         company_id,
         seller_id=current.user_id,
         seller_name=_seller_name(users, current),
@@ -365,7 +375,43 @@ def create_sales_order(
         payment_method=request.payment_method,
         amount_received=request.amount_received,
         notes=request.notes,
+        payments=tuple(Payment(p.method, p.amount) for p in request.payments),
+        request_id=request.request_id,
     )
+    if emit and order.comprobante is None:
+        comprobantes.issue(
+            current, order, emit, order.id, document_type=order.document_type, client_doc_type=order.client_doc_type,
+            client_doc_number=order.client_doc_number, client_name=order.client_name, client_address=order.client_address,
+        )
+        order = GetSalesOrder(read).execute(company_id, order.id)
+    return order_for(current.cost_role, order)
+
+
+@orders_router.post("/{order_id}/comprobante", response_model=SalesOrderDTO, status_code=201)
+def issue_for_sale(
+    company_id: UUID,
+    order_id: UUID,
+    request: IssueForSaleRequest,
+    current: AuthenticatedUser = Depends(require_company_access),
+    stock: StockLedger = Depends(get_stock_ledger),
+    read: SalesOrderReadModel = Depends(get_sales_order_read_model),
+    comprobantes: SaleComprobantes = Depends(get_sale_comprobantes),
+) -> SalesOrderDTO:
+    """For a sale without a boleta, or whose boleta SUNAT rejected."""
+    comprobantes.check(current, request)
+    stock.lock(company_id)
+    order = GetSalesOrder(read).execute(company_id, order_id, _own_scope(current, None))
+    if order.status != "completed":
+        raise InvalidSalesOrderError(message="Esta venta está anulada: no lleva comprobante.")
+    if order.comprobante is None or order.comprobante.status == "rechazado":
+        if request.document_type == SalesDocumentType.NOTA_VENTA:
+            raise InvalidSalesOrderError(message="Elige boleta o factura.")
+        comprobantes.issue(
+            current, order, request, request.request_id, document_type=request.document_type.value,
+            client_doc_type=request.client_doc_type.value, client_doc_number=request.client_doc_number,
+            client_name=request.client_name, client_address=request.client_address,
+        )
+        order = GetSalesOrder(read).execute(company_id, order_id)
     return order_for(current.cost_role, order)
 
 

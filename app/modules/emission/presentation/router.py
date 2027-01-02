@@ -48,7 +48,7 @@ from app.modules.emission.infrastructure.sunat.ubl import LIMA
 from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.modules.sales.domain.enums import PaymentMethod
 from app.modules.vocabulary.infrastructure.repository import SqlVocabulary
-from app.shared.domain.errors import ValidationError
+from app.shared.domain.errors import ForbiddenError, ValidationError
 from app.shared.infrastructure.database import get_db
 from app.shared.presentation.audio import read_voice
 from app.shared.presentation.deps import AuthenticatedUser, require_company_access, require_role
@@ -65,6 +65,23 @@ def _required(value: str) -> str:
 
 
 Text = Annotated[str, Field(max_length=250), AfterValidator(one_line)]
+
+
+def _one_way(value: PaymentMethod) -> PaymentMethod:
+    if value == PaymentMethod.MIXTO:
+        raise ValueError("Elige una sola forma de pago")
+    return value
+
+
+def _sold_width(value: int) -> int:
+    if value not in (58, 80):
+        raise ValueError("El papel es de 58 o de 80 mm")
+    return value
+
+
+#: Width of the paper, in millimetres.
+Paper = Annotated[int, Query(), AfterValidator(_sold_width)]
+OneWay = Annotated[PaymentMethod, AfterValidator(_one_way)]
 
 
 class LineRequest(BaseModel):
@@ -87,13 +104,13 @@ class IssueRequest(BaseModel):
     #: What the screen said when she pressed. It must match, or nothing is issued.
     environment: Environment = Environment.BETA
     #: Optional: only to close the day.
-    payment_method: PaymentMethod | None = None
+    payment_method: OneWay | None = None
     #: The short key, only for a real one.
     pin: SecretStr = SecretStr("")
 
 
 class PaymentRequest(BaseModel):
-    payment_method: PaymentMethod
+    payment_method: OneWay
 
 
 class CancelRequest(BaseModel):
@@ -131,6 +148,11 @@ MAX_KNOWN = 120
 can_issue = Depends(require_role("owner", "admin"))
 
 
+def _may_issue(user: AuthenticatedUser = Depends(require_company_access)) -> None:
+    if not user.may("issue_documents"):
+        raise ForbiddenError(message="Tu usuario no puede emitir boletas ni facturas. Pídele permiso al administrador.")
+
+
 @router.get("/setup", response_model=EmissionSetupDTO)
 def get_setup(
     company_id: UUID,
@@ -143,7 +165,7 @@ def get_setup(
     )
 
 
-@router.get("/clients/{number}", response_model=ClientFoundDTO, dependencies=[can_issue])
+@router.get("/clients/{number}", response_model=ClientFoundDTO, dependencies=[Depends(_may_issue)])
 def find_client(
     company_id: UUID,
     number: str = Path(pattern=r"^(\d{8}|\d{11})$"),
@@ -198,7 +220,7 @@ def issue_document(
     return issued
 
 
-@router.post("/dictation", response_model=DictationDTO, dependencies=[can_issue])
+@router.post("/dictation", response_model=DictationDTO, dependencies=[Depends(_may_issue)])
 def dictate_document(
     company_id: UUID,
     audio: UploadFile | None = File(None),
@@ -303,11 +325,12 @@ def _file(content: bytes, name: str, media_type: str) -> Response:
 def download_pdf(
     company_id: UUID,
     document_id: UUID,
+    width: Paper = 80,
     _: AuthenticatedUser = Depends(require_company_access),
     documents: SqlDocumentRepository = Depends(get_documents),
 ) -> Response:
     document = GetDocument(documents).execute(company_id, document_id)
-    return _file(render_pdf(document), f"{document.file_name}.pdf", "application/pdf")
+    return _file(render_pdf(document, width), f"{document.file_name}.pdf", "application/pdf")
 
 
 @router.get("/{document_id}/xml")

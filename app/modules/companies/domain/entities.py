@@ -69,7 +69,7 @@ class Company:
         self.status = CompanyStatus.ACTIVE
 
 
-SELLER_PERMISSIONS = ("take_stock", "save_stock", "see_costs", "see_suppliers")
+SELLER_PERMISSIONS = ("issue_documents", "take_stock", "save_stock", "see_costs", "see_suppliers")
 
 
 @dataclass

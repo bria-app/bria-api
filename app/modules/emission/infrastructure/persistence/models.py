@@ -53,6 +53,8 @@ class ElectronicDocumentModel(Base, UUIDMixin, TimestampMixin):
     corrects_number: Mapped[str | None] = mapped_column(String(15), nullable=True)
     corrects_reason: Mapped[str | None] = mapped_column(String(2), nullable=True)
     payment_method: Mapped[str] = mapped_column(String(15), nullable=False, default="", server_default="")
+    #: The sale of the till it is of (`SaleInfo`); null when it comes from «Emitir».
+    sale: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class EmissionCounterModel(Base, UUIDMixin, TimestampMixin):

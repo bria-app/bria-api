@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import Date, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import JSON, Date, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.infrastructure.database import Base, TimestampMixin, UUIDMixin
@@ -47,6 +47,7 @@ class SalesOrderModel(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "sales_orders"
     __table_args__ = (
         UniqueConstraint("company_id", "order_number", name="uq_sales_orders_company_number"),
+        UniqueConstraint("company_id", "request_id", name="uq_sales_orders_request"),
     )
 
     company_id: Mapped[UUID] = mapped_column(index=True, nullable=False)
@@ -67,6 +68,12 @@ class SalesOrderModel(Base, UUIDMixin, TimestampMixin):
     currency: Mapped[str] = mapped_column(String(3), default="PEN", nullable=False)
     status: Mapped[str] = mapped_column(String(12), default="completed", nullable=False)
     invoice_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    #: Made by the app once per sale.
+    request_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    #: [{method, amount}] when paid in more than one way (`payment_method` is then «mixto»).
+    payments: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    #: The boleta or factura sent to SUNAT. `invoice_id` is the internal one the till made before.
+    comprobante_id: Mapped[UUID | None] = mapped_column(index=True, nullable=True)
     notes: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     sold_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 

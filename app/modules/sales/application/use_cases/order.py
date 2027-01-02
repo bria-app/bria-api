@@ -15,7 +15,7 @@ from app.modules.sales.application.dtos import (
     SalesOrderPageDTO,
     SalesSummaryDTO,
 )
-from app.modules.sales.domain.entities import LostSale, SalesOrder, SalesOrderLine
+from app.modules.sales.domain.entities import LostSale, Payment, SalesOrder, SalesOrderLine
 from app.modules.sales.domain.enums import ClientDocType, PaymentMethod, SalesDocumentType
 from app.modules.sales.domain.exceptions import (
     InsufficientStockError,
@@ -79,9 +79,10 @@ class CreateSalesOrder:
         orders: SalesOrderRepository,
         catalog: ProductCatalog,
         stock: StockLedger,
-        issuer: InvoiceIssuer,
+        issuer: InvoiceIssuer | None,
         read: SalesOrderReadModel,
     ) -> None:
+        """Without `issuer`, the comprobante is made afterwards by «Emitir», in the same transaction."""
         self._orders = orders
         self._catalog = catalog
         self._stock = stock
@@ -103,10 +104,15 @@ class CreateSalesOrder:
         payment_method: PaymentMethod = PaymentMethod.EFECTIVO,
         amount_received: Decimal | None = None,
         notes: str = "",
+        payments: tuple[Payment, ...] = (),
+        request_id: UUID | None = None,
     ) -> SalesOrderDTO:
         if not items:
             raise InvalidSalesOrderError(message="Agrega al menos un producto a la venta")
         self._stock.lock(company_id)
+        # Double tap, or the phone lost the answer: the same sale, never a second one.
+        if request_id and (repeated := self._orders.by_request(company_id, request_id)):
+            return GetSalesOrder(self._read).execute(company_id, repeated)
 
         product_ids = [UUID(str(it["product_id"])) for it in items]
         products = self._catalog.get_many(company_id, list(set(product_ids)))
@@ -149,6 +155,8 @@ class CreateSalesOrder:
             seller_id=seller_id,
             seller_name=seller_name,
             notes=notes.strip()[:500],
+            payments=payments,
+            request_id=request_id,
         )
         order.validate()
 
@@ -187,7 +195,7 @@ class CreateSalesOrder:
                 occurred_at=now,
             )
 
-        if saved.issues_invoice:
+        if self._issuer and saved.issues_invoice:
             issued = self._issuer.issue(saved)
             saved.invoice_id = issued.id
             self._orders.update(saved)
@@ -219,6 +227,14 @@ class VoidSalesOrder:
         order = self._orders.get(company_id, order_id)
         if order is None:
             raise _order_not_found(order_id)
+        seen = self._read.get_detail(company_id, order_id)
+        if seen and seen.comprobante and seen.comprobante.holds and seen.status != "voided":
+            number = seen.comprobante.number
+            raise InvalidSalesOrderError(message=(
+                f"Esta venta tiene la {seen.document_type} {number}. Anula la {seen.document_type} y la venta se anula con ella."
+                if seen.comprobante.status == "aceptado" else
+                f"SUNAT todavía no responde por la {seen.document_type} {number}. Espera su respuesta para poder anular."
+            ))
         order.void()
         now = datetime.now(timezone.utc)
         note = f"Anulada por {voided_by or 'administrador'}" + (f": {reason.strip()}" if reason.strip() else "")

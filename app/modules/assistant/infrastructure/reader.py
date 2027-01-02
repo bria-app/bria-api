@@ -96,7 +96,13 @@ class SqlShopReader:
         return sorted(found, key=lambda x: x.day, reverse=True)
 
     def emitted(self, company_id: UUID) -> Any:
-        """Comprobantes that stand: neither notes, nor rejected, nor undone by a note."""
+        """Sales made in «Emitir». The comprobantes of the till are not here: their sale already counts."""
+        return and_(self.standing(company_id), Doc.id.not_in(
+            select(SalesOrderModel.comprobante_id).where(SalesOrderModel.company_id == company_id, SalesOrderModel.comprobante_id.is_not(None))
+        ))
+
+    def standing(self, company_id: UUID) -> Any:
+        """Comprobantes that are valid: neither notes, nor rejected, nor undone by a note."""
         undone = select(Doc.corrects_id).where(
             Doc.company_id == company_id, Doc.corrects_id.is_not(None), Doc.status != EmissionStatus.RECHAZADO.value
         )
@@ -120,19 +126,20 @@ class SqlShopReader:
         )
 
     def sold(self, company_id: UUID, start: date, end: date) -> Sold:
-        emitted = {kind: (int(n), Decimal(total)) for kind, n, total in self._s.execute(
-            select(Doc.document_type, func.count(), func.sum(Doc.total))
-            .where(self.emitted(company_id), self.between(start, end)).group_by(Doc.document_type)
+        issued = {kind: int(n) for kind, n in self._s.execute(
+            select(Doc.document_type, func.count()).where(self.standing(company_id), self.between(start, end)).group_by(Doc.document_type)
         ).all()}
+        alone, emitted = self._s.execute(
+            select(func.count(), func.coalesce(func.sum(Doc.total), 0)).where(self.emitted(company_id), self.between(start, end))
+        ).one()
         till, tickets = self._s.execute(
             select(func.coalesce(func.sum(SaleModel.total_amount), 0), func.count(SaleModel.order_id.distinct()))
             .outerjoin(SalesOrderModel, SalesOrderModel.id == SaleModel.order_id).where(self._till(company_id, start, end))
         ).one()
-        nothing = (0, ZERO)
         return Sold(
             till=Decimal(till), till_count=int(tickets),
-            boletas=emitted.get(DocumentType.BOLETA.value, nothing)[0], facturas=emitted.get(DocumentType.FACTURA.value, nothing)[0],
-            emitted=sum((total for _, total in emitted.values()), ZERO),
+            boletas=issued.get(DocumentType.BOLETA.value, 0), facturas=issued.get(DocumentType.FACTURA.value, 0),
+            emitted=Decimal(emitted), emitted_count=int(alone),
         )
 
     def products_sold(self, company_id: UUID, start: date, end: date) -> list[ProductSold]:

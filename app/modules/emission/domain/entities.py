@@ -47,10 +47,16 @@ class EmissionLine:
     quantity: Decimal
     unit_price: Decimal  # IGV included
     product_id: UUID | None = None
+    #: Off the whole line, IGV included.
+    discount: Decimal = Decimal("0")
+
+    @property
+    def gross(self) -> Decimal:
+        return (self.quantity * self.unit_price).quantize(CENT, rounding=ROUND_HALF_UP)
 
     @property
     def total(self) -> Decimal:
-        return (self.quantity * self.unit_price).quantize(CENT, rounding=ROUND_HALF_UP)
+        return self.gross - self.discount
 
     @property
     def base(self) -> Decimal:
@@ -89,6 +95,19 @@ class Correction:
     reason: CancelReason
 
 
+@dataclass(frozen=True)
+class SaleInfo:
+    """The sale of the till this comprobante is of, as printed. SUNAT does not get it."""
+
+    order_id: UUID
+    seller: str = ""
+    phone: str = ""
+    #: (how, how much), as she was paid.
+    payments: tuple[tuple[str, Decimal], ...] = ()
+    received: Decimal | None = None
+    change: Decimal | None = None
+
+
 @dataclass
 class ElectronicDocument:
     id: UUID
@@ -122,6 +141,8 @@ class ElectronicDocument:
     cancelled_by: str = ""
     #: How she was paid, for closing the day. Empty: nobody said. It is not part of the comprobante.
     payment_method: str = ""
+    #: None when it comes from «Emitir»: then the comprobante itself is the sale.
+    sale: SaleInfo | None = None
 
     @property
     def number(self) -> str:

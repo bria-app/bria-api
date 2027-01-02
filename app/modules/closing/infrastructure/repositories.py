@@ -19,6 +19,7 @@ from app.modules.products.infrastructure.persistence.models import ProductModel
 from app.modules.sales.domain.enums import OrderStatus
 from app.modules.sales.domain.services import lima_day_bounds, profit
 from app.modules.sales.infrastructure.persistence.models import SaleModel, SalesOrderModel
+from app.modules.sales.infrastructure.persistence.payments import paid_with
 
 
 class SqlDayReader:
@@ -37,7 +38,7 @@ class SqlDayReader:
         ).scalars().all()
 
         paid: dict[str, tuple[Decimal, int]] = defaultdict(lambda: (ZERO, 0))
-        for method, total in [(o.payment_method, o.total) for o in orders] + [(d.payment_method, d.total) for d in docs]:
+        for method, total in [part for o in orders for part in paid_with(o)] + [(d.payment_method, d.total) for d in docs]:
             before, n = paid[method]
             paid[method] = before + total, n + 1
 

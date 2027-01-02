@@ -67,6 +67,7 @@ CASES: list[Case] = [
     Case("DELETE", "/sales/{sale_id}", check="/sales/{sale_id}"),
     Case("GET", "/sales/batches/{batch_id}"),
     Case("GET", "/sales-orders/{order_id}"),
+    Case("POST", "/sales-orders/{order_id}/comprobante", {"request_id": "00000000-0000-4000-8000-000000000001", "environment": "beta"}, check="/sales-orders"),
     Case("POST", "/sales-orders/{order_id}/void", {"reason": "x"}, check="/sales-orders/{order_id}"),
     # invoicing
     Case("GET", "/invoices/{invoice_id}"),

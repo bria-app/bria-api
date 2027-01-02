@@ -30,6 +30,7 @@ class PaymentMethod(StrEnum):
     YAPE = "yape"
     PLIN = "plin"
     TRANSFERENCIA = "transferencia"
+    MIXTO = "mixto"  # several at once: the order says how much of each
 
 
 class OrderStatus(StrEnum):

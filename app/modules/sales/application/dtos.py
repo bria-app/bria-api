@@ -88,6 +88,29 @@ class SalesOrderLineDTO(BaseModel):
     unit_cost: Decimal | None
 
 
+class PaymentDTO(BaseModel):
+    method: str
+    amount: Decimal
+
+
+class ComprobanteDTO(BaseModel):
+    """The boleta or factura sent to SUNAT for a sale."""
+
+    id: UUID
+    number: str
+    #: «beta» has no value: it is a test.
+    environment: str
+    status: str
+    message: str
+    #: Opens the PDF without an account. Empty until SUNAT accepts it.
+    share_token: str
+
+    @property
+    def holds(self) -> bool:
+        """The sale cannot be voided by itself: SUNAT has it, or may have it."""
+        return self.status == "aceptado" or (self.status == "pendiente" and self.environment == "produccion")
+
+
 class SalesOrderDTO(BaseModel):
     id: UUID
     company_id: UUID
@@ -103,8 +126,10 @@ class SalesOrderDTO(BaseModel):
     seller_id: UUID | None
     seller_name: str
     payment_method: str
+    payments: list[PaymentDTO]
     amount_received: Decimal | None
     change: Decimal | None
+    comprobante: ComprobanteDTO | None
     discount_total: Decimal
     subtotal: Decimal
     igv: Decimal
@@ -136,6 +161,8 @@ class SalesOrderRowDTO(BaseModel):
     seller_id: UUID | None
     seller_name: str
     payment_method: str
+    payments: list[PaymentDTO]
+    comprobante: ComprobanteDTO | None
     items_count: int
     units: int
     subtotal: Decimal

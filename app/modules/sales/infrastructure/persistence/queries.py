@@ -11,14 +11,17 @@ from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
 from sqlalchemy import String, case, cast, func, literal, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
+from app.modules.emission.infrastructure.persistence.models import ElectronicDocumentModel as Doc
 from app.modules.invoicing.infrastructure.persistence.models import InvoiceModel
 from app.modules.products.infrastructure.persistence.models import ProductModel
 from app.modules.sales.application.dtos import (
+    ComprobanteDTO,
     DailySalesDTO,
     DocumentTypeBreakdownDTO,
     LostSaleDTO,
+    PaymentDTO,
     PaymentMethodBreakdownDTO,
     SalesOrderDTO,
     SalesOrderLineDTO,
@@ -35,6 +38,7 @@ from app.modules.sales.infrastructure.persistence.models import (
     SaleModel,
     SalesOrderModel,
 )
+from app.modules.sales.infrastructure.persistence.payments import paid_with
 from app.shared.infrastructure.database.portable import lima_date, zero_pad
 
 ZERO = Decimal("0.00")
@@ -43,6 +47,17 @@ CENT = Decimal("0.01")
 
 def _dec(value: object) -> Decimal:
     return Decimal(str(value if value is not None else 0)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _number(d: Doc) -> str:
+    return f"{d.series}-{d.correlativo}"
+
+
+def _comprobante(d: Doc | None) -> ComprobanteDTO | None:
+    return ComprobanteDTO(
+        id=d.id, number=_number(d), environment=d.environment, status=d.status, message=d.sunat_message,
+        share_token=d.share_token if d.status == "aceptado" else "",
+    ) if d else None
 
 
 class SqlSalesOrderReadModel:
@@ -92,15 +107,17 @@ class SqlSalesOrderReadModel:
         margin, _ = profit(
             net=_dec(o.subtotal), known_gross=known_gross, cost=_dec(cost_total), units_without_cost=without_cost
         )
+        paid = paid_with(o)
         change = None
-        if o.payment_method == "efectivo" and o.amount_received is not None:
-            change = _dec(o.amount_received - o.total)
+        if o.amount_received is not None:
+            change = _dec(o.amount_received - sum((amount for how, amount in paid if how == "efectivo"), ZERO))
+        issued = self._session.get(Doc, o.comprobante_id) if o.comprobante_id else None
         return SalesOrderDTO(
             id=o.id,
             company_id=o.company_id,
             order_number=o.order_number,
             document_type=o.document_type,
-            document_number=document_number(
+            document_number=_number(issued) if issued else document_number(
                 o.document_type, o.order_number, inv.series if inv else None, inv.correlativo if inv else None
             ),
             invoice_id=o.invoice_id,
@@ -112,8 +129,10 @@ class SqlSalesOrderReadModel:
             seller_id=o.seller_id,
             seller_name=o.seller_name,
             payment_method=o.payment_method,
+            payments=[PaymentDTO(method=how, amount=_dec(amount)) for how, amount in paid],
             amount_received=o.amount_received,
             change=change,
+            comprobante=_comprobante(issued),
             discount_total=_dec(o.discount_total),
             subtotal=_dec(o.subtotal),
             igv=_dec(o.igv),
@@ -160,6 +179,7 @@ class SqlSalesOrderReadModel:
         stmt = (
             select(
                 SalesOrderModel,
+                Doc,
                 InvoiceModel.series,
                 InvoiceModel.correlativo,
                 InvoiceModel.status,
@@ -169,6 +189,7 @@ class SqlSalesOrderReadModel:
                 lines_sq.c.cost,
             )
             .outerjoin(InvoiceModel, InvoiceModel.id == SalesOrderModel.invoice_id)
+            .outerjoin(Doc, Doc.id == SalesOrderModel.comprobante_id).options(defer(Doc.xml), defer(Doc.cdr))
             .outerjoin(lines_sq, lines_sq.c.order_id == SalesOrderModel.id)
             .where(SalesOrderModel.company_id == company_id)
         )
@@ -199,17 +220,18 @@ class SqlSalesOrderReadModel:
                     cast(SalesOrderModel.order_number, String) == q.strip().lstrip("#"),
                     invoice_number.ilike(term),
                     nv_number.ilike(term),
+                    Doc.series.concat("-").concat(cast(Doc.correlativo, String)).ilike(term),
                 )
             )
 
         total = int(
-            self._session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
+            self._session.execute(select(func.count()).select_from(stmt.with_only_columns(SalesOrderModel.id).subquery())).scalar_one()
         )
         rows = self._session.execute(
             stmt.order_by(SalesOrderModel.sold_at.desc()).offset((page - 1) * size).limit(size)
         ).all()
         items = []
-        for o, series, correlativo, inv_status, n_items, units, cost in rows:
+        for o, issued, series, correlativo, inv_status, n_items, units, cost in rows:
             cost_dec = _dec(cost)
             items.append(
                 SalesOrderRowDTO(
@@ -217,7 +239,8 @@ class SqlSalesOrderReadModel:
                     order_number=o.order_number,
                     sold_at=o.sold_at,
                     document_type=o.document_type,
-                    document_number=document_number(o.document_type, o.order_number, series, correlativo),
+                    document_number=_number(issued) if issued else document_number(o.document_type, o.order_number, series, correlativo),
+                    comprobante=_comprobante(issued),
                     invoice_status=inv_status,
                     client_doc_type=o.client_doc_type,
                     client_doc_number=o.client_doc_number,
@@ -225,6 +248,7 @@ class SqlSalesOrderReadModel:
                     seller_id=o.seller_id,
                     seller_name=o.seller_name,
                     payment_method=o.payment_method,
+                    payments=[PaymentDTO(method=how, amount=_dec(amount)) for how, amount in paid_with(o)],
                     items_count=int(n_items or 0),
                     units=int(units or 0),
                     subtotal=_dec(o.subtotal),
@@ -277,8 +301,8 @@ class SqlSalesOrderReadModel:
             .where(*completed)
         ).one()
 
-        by_payment = [
-            PaymentMethodBreakdownDTO(payment_method=m, orders=int(n), total=_dec(t))
+        paid: dict[str, tuple[int, Decimal]] = {
+            m: (int(n), _dec(t))
             for m, n, t in self._session.execute(
                 select(
                     SalesOrderModel.payment_method,
@@ -287,8 +311,15 @@ class SqlSalesOrderReadModel:
                 )
                 .where(*completed)
                 .group_by(SalesOrderModel.payment_method)
-                .order_by(func.sum(SalesOrderModel.total).desc())
             ).all()
+        }
+        if paid.pop("mixto", None):  # each part goes with its own way of paying
+            for o in self._session.scalars(select(SalesOrderModel).where(*completed, SalesOrderModel.payment_method == "mixto")):
+                for m, amount in paid_with(o):
+                    n, t = paid.get(m, (0, ZERO))
+                    paid[m] = n + 1, t + _dec(amount)
+        by_payment = [
+            PaymentMethodBreakdownDTO(payment_method=m, orders=n, total=t) for m, (n, t) in sorted(paid.items(), key=lambda p: -p[1][1])
         ]
 
         seller_units: dict[UUID | None, int] = {
