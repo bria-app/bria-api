@@ -1,8 +1,11 @@
 """Sales module — mappers between ORM models and domain entities."""
 from __future__ import annotations
 
+from decimal import Decimal
+
 from app.modules.sales.domain.entities import (
     LostSale,
+    Payment,
     Sale,
     SalesBatch,
     SalesOrder,
@@ -110,6 +113,8 @@ def order_to_model(entity: SalesOrder) -> SalesOrderModel:
         currency=entity.currency,
         status=entity.status.value,
         invoice_id=entity.invoice_id,
+        request_id=entity.request_id,
+        payments=[{"method": p.method.value, "amount": str(p.amount)} for p in entity.payments],
         notes=entity.notes,
         sold_at=entity.sold_at,
     )
@@ -165,6 +170,8 @@ def order_to_entity(model: SalesOrderModel, lines: list[SalesOrderLine]) -> Sale
         currency=model.currency,
         status=OrderStatus(model.status),
         invoice_id=model.invoice_id,
+        request_id=model.request_id,
+        payments=tuple(Payment(PaymentMethod(p["method"]), Decimal(p["amount"])) for p in model.payments or []),
     )
 
 

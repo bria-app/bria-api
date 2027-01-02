@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.emission.application.products import ShopProduct
@@ -18,7 +18,8 @@ from app.modules.emission.infrastructure.sunat.ubl import LIMA
 from app.modules.inventory.infrastructure.persistence.models import InventoryMovementModel as Movement
 from app.modules.inventory.infrastructure.persistence.queries import stock_on_hand, stock_on_hand_map
 from app.modules.products.infrastructure.persistence.models import CategoryModel, ProductModel
-from app.modules.sales.infrastructure.persistence.models import SaleModel
+from app.modules.sales.infrastructure.persistence.models import SaleModel, SalesOrderModel
+from app.modules.sales.domain.enums import OrderStatus
 
 SALE, SALE_VOID = "sale", "sale_void"  # the till's own
 
@@ -43,6 +44,15 @@ class SqlShop:
         ]
 
     def sell(self, document: ElectronicDocument) -> None:
+        if document.sale:  # the till already took it out of stock; here it only learns its comprobante
+            self._s.execute(update(SalesOrderModel).where(
+                SalesOrderModel.company_id == document.company_id, SalesOrderModel.id == document.sale.order_id
+            ).values(
+                comprobante_id=document.id, document_type=document.document_type.value, subtotal=document.subtotal, igv=document.igv,
+                client_doc_type=document.client_doc_type.value, client_doc_number=document.client_doc_number,
+                client_name=document.client_name, client_address=document.client_address,
+            ))
+            return
         lines = [(x.product_id, x) for x in document.lines if x.product_id]
         if document.environment != Environment.PRODUCTION or not lines:
             return
@@ -73,7 +83,15 @@ class SqlShop:
         self._s.flush()
 
     def undo(self, company_id: UUID, document_id: UUID, reason: str) -> None:
-        self._s.execute(delete(SaleModel).where(SaleModel.company_id == company_id, SaleModel.order_id == document_id))
+        order = self._s.execute(select(SalesOrderModel).where(
+            SalesOrderModel.company_id == company_id, SalesOrderModel.comprobante_id == document_id
+        )).scalar_one_or_none()
+        if order is None:
+            self._s.execute(delete(SaleModel).where(SaleModel.company_id == company_id, SaleModel.order_id == document_id))
+        else:
+            document_id = order.id
+            order.status = OrderStatus.VOIDED.value
+            order.notes = f"{order.notes} · {reason}".strip(" ·")[:500]
         moved = list(self._s.execute(select(Movement).where(
             Movement.company_id == company_id, Movement.reference_id == document_id, Movement.reference_type.in_((SALE, SALE_VOID))
         )).scalars())

@@ -8,8 +8,10 @@ from xml.sax.saxutils import escape
 from app.modules.emission.domain.entities import CANCEL_REASON, CLIENT_DOC_CODE, DOCUMENT_CODE, ElectronicDocument, EmissionLine
 from app.modules.emission.domain.words import amount_in_words
 from app.modules.invoicing.domain.enums import DocumentType
+from app.modules.invoicing.domain.services import split_igv_inclusive
 
 LIMA = timezone(timedelta(hours=-5))
+ZERO, LONG = Decimal("0.00"), Decimal("0.0000000001")
 
 
 def _tax(base: Decimal, igv: Decimal, category: str = "") -> str:
@@ -24,16 +26,24 @@ def _tax(base: Decimal, igv: Decimal, category: str = "") -> str:
 
 def _line(number: int, line: EmissionLine, note: bool) -> str:
     tag, quantity = ("CreditNoteLine", "CreditedQuantity") if note else ("InvoiceLine", "InvoicedQuantity")
-    unit_value = (line.base / line.quantity).quantize(Decimal("0.0000000001"))
+    # SUNAT wants the price before the discount, the discount, and what each one ended up costing.
+    off = ZERO if note else split_igv_inclusive(line.gross)[0] - line.base
+    unit_value = ((line.base + off) / line.quantity).quantize(LONG)
+    unit_price = line.unit_price if not line.discount else (line.total / line.quantity).quantize(LONG)
+    discount = (
+        "<cac:AllowanceCharge><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>00</cbc:AllowanceChargeReasonCode>"
+        f"<cbc:MultiplierFactorNumeric>{(off / (line.base + off)).quantize(Decimal('0.00001'))}</cbc:MultiplierFactorNumeric>"
+        f'<cbc:Amount currencyID="PEN">{off}</cbc:Amount><cbc:BaseAmount currencyID="PEN">{line.base + off}</cbc:BaseAmount></cac:AllowanceCharge>'
+    ) if off else ""
     category = "<cbc:Percent>18.00</cbc:Percent><cbc:TaxExemptionReasonCode>10</cbc:TaxExemptionReasonCode>"
     return (
         f'<cac:{tag}><cbc:ID>{number}</cbc:ID>'
         f'<cbc:{quantity} unitCode="NIU">{line.quantity:f}</cbc:{quantity}>'
         f'<cbc:LineExtensionAmount currencyID="PEN">{line.base}</cbc:LineExtensionAmount>'
         "<cac:PricingReference><cac:AlternativeConditionPrice>"
-        f'<cbc:PriceAmount currencyID="PEN">{line.unit_price}</cbc:PriceAmount>'
+        f'<cbc:PriceAmount currencyID="PEN">{unit_price:f}</cbc:PriceAmount>'
         "<cbc:PriceTypeCode>01</cbc:PriceTypeCode></cac:AlternativeConditionPrice></cac:PricingReference>"
-        f"{_tax(line.base, line.igv, category)}"
+        f"{discount}{_tax(line.base, line.igv, category)}"
         f"<cac:Item><cbc:Description>{escape(line.description)}</cbc:Description></cac:Item>"
         f'<cac:Price><cbc:PriceAmount currencyID="PEN">{unit_value:f}</cbc:PriceAmount></cac:Price></cac:{tag}>'
     )

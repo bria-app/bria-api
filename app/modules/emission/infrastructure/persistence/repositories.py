@@ -4,13 +4,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.companies.infrastructure.persistence.models import CompanyModel
-from app.modules.emission.domain.entities import ALREADY_REGISTERED, Correction, ElectronicDocument, EmissionLine, Issuer
+from app.modules.emission.domain.entities import ALREADY_REGISTERED, Correction, ElectronicDocument, EmissionLine, Issuer, SaleInfo
 from app.modules.emission.domain.enums import CancelReason, EmissionStatus, Environment
 from app.modules.emission.infrastructure.persistence.models import ElectronicDocumentModel as Model
 from app.modules.emission.infrastructure.persistence.models import EmissionCounterModel as Counter
@@ -19,6 +20,21 @@ from app.modules.invoicing.domain.enums import ClientDocType, DocumentType
 from app.modules.emission.domain.ports import Activation, Credentials
 from app.modules.emission.infrastructure import vault
 from app.shared.domain.errors import NotFoundError
+
+
+def _sale(kept: dict[str, Any] | None) -> SaleInfo | None:
+    return SaleInfo(
+        UUID(kept["order_id"]), kept["seller"], kept["phone"], tuple((how, Decimal(amount)) for how, amount in kept["payments"]),
+        *(None if kept[key] is None else Decimal(kept[key]) for key in ("received", "change")),
+    ) if kept else None
+
+
+def _kept(sale: SaleInfo | None) -> dict[str, Any] | None:
+    return {
+        "order_id": str(sale.order_id), "seller": sale.seller, "phone": sale.phone,
+        "payments": [[how, str(amount)] for how, amount in sale.payments],
+        "received": None if sale.received is None else str(sale.received), "change": None if sale.change is None else str(sale.change),
+    } if sale else None
 
 
 def _to_entity(m: Model) -> ElectronicDocument:
@@ -30,7 +46,8 @@ def _to_entity(m: Model) -> ElectronicDocument:
         client_name=m.client_name, client_address=m.client_address,
         lines=[
             EmissionLine(
-                x["description"], Decimal(x["quantity"]), Decimal(x["unit_price"]), UUID(x["product_id"]) if x.get("product_id") else None
+                x["description"], Decimal(x["quantity"]), Decimal(x["unit_price"]), UUID(x["product_id"]) if x.get("product_id") else None,
+                Decimal(x.get("discount") or "0"),
             ) for x in m.lines
         ],
         subtotal=m.subtotal, igv=m.igv, total=m.total, issued_at=m.issued_at,
@@ -38,7 +55,7 @@ def _to_entity(m: Model) -> ElectronicDocument:
         sunat_code=m.sunat_code, sunat_message=m.sunat_message, xml=m.xml, xml_hash=m.xml_hash, cdr=m.cdr,
         corrects=Correction(m.corrects_id, m.corrects_number or "", CancelReason(m.corrects_reason or "01"))
         if m.corrects_id else None,
-        payment_method=m.payment_method,
+        payment_method=m.payment_method, sale=_sale(m.sale),
     )
 
 
@@ -70,6 +87,9 @@ class SqlDocumentRepository:
             company.tax_id.strip()[:11], legal or shop, (company.address or "").strip(),
             trade_name=shop if legal and legal.casefold() != shop.casefold() else "",
         )
+
+    def phone(self, company_id: UUID) -> str:
+        return self._session.execute(select(CompanyModel.phone).where(CompanyModel.id == company_id)).scalar_one().strip()
 
     def legal_name(self, company_id: UUID) -> str:
         return self._session.execute(select(CompanyModel.legal_name).where(CompanyModel.id == company_id)).scalar_one()
@@ -163,7 +183,8 @@ class SqlDocumentRepository:
             client_name=d.client_name, client_address=d.client_address,
             lines=[
                 {"description": x.description, "quantity": str(x.quantity), "unit_price": str(x.unit_price),
-                 **({"product_id": str(x.product_id)} if x.product_id else {})}
+                 **({"product_id": str(x.product_id)} if x.product_id else {}),
+                 **({"discount": str(x.discount)} if x.discount else {})}
                 for x in d.lines
             ],
             subtotal=d.subtotal, igv=d.igv, total=d.total, issued_at=d.issued_at,
@@ -172,7 +193,7 @@ class SqlDocumentRepository:
             corrects_id=d.corrects.document_id if d.corrects else None,
             corrects_number=d.corrects.number if d.corrects else None,
             corrects_reason=d.corrects.reason.value if d.corrects else None,
-            payment_method=d.payment_method,
+            payment_method=d.payment_method, sale=_kept(d.sale),
         ))
         self._session.flush()
 

@@ -187,6 +187,11 @@ class SqlSalesOrderRepository:
         lines = [line_to_entity(m, name or "", sku or "") for m, name, sku in rows]
         return order_to_entity(model, lines)
 
+    def by_request(self, company_id: UUID, request_id: UUID) -> UUID | None:
+        return self._session.execute(select(SalesOrderModel.id).where(
+            SalesOrderModel.company_id == company_id, SalesOrderModel.request_id == request_id
+        )).scalar_one_or_none()
+
     def update(self, order: SalesOrder) -> SalesOrder:
         model = self._session.get(SalesOrderModel, order.id)
         if model is None:
